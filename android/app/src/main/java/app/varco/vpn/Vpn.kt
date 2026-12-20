@@ -180,7 +180,7 @@ object Vpn {
                 if (info != null) break
             }
             val s = _state.value
-            if (s.status != Status.ON) return@launch
+            if (s.status != Status.ON && s.status != Status.ERROR) return@launch
             _state.update {
                 if (info == null) it.copy(checkingIp = false, ip = null, status = Status.ERROR,
                     error = "Il server non risponde. Controlla che sia acceso e che la porta UDP 51820 sia aperta.")
