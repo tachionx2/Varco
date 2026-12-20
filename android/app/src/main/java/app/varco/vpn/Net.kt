@@ -13,7 +13,9 @@ import java.net.URL
 data class IpInfo(val ip: String, val country: String, val city: String)
 
 object Net {
-    private fun get(url: String, timeoutMs: Int = 6000): JSONObject {
+    private fun get(url: String, timeoutMs: Int = 5000): JSONObject = JSONObject(getText(url, timeoutMs))
+
+    private fun getText(url: String, timeoutMs: Int = 5000): String {
         val c = URL(url).openConnection() as HttpURLConnection
         c.connectTimeout = timeoutMs
         c.readTimeout = timeoutMs
@@ -21,7 +23,7 @@ object Net {
         c.setRequestProperty("Accept", "application/json")
         try {
             if (c.responseCode !in 200..299) throw java.io.IOException("HTTP ${c.responseCode}")
-            return JSONObject(c.inputStream.bufferedReader().use { it.readText() })
+            return c.inputStream.bufferedReader().use { it.readText() }
         } finally {
             c.disconnect()
         }
@@ -33,7 +35,7 @@ object Net {
      * Indirizzo con cui i siti ti vedono. null se non c'è connessione entro [timeoutMs]:
      * la rete bloccata (server spento) non deve lasciare l'utente in attesa per minuti.
      */
-    suspend fun myIp(timeoutMs: Long = 10_000): IpInfo? {
+    suspend fun myIp(timeoutMs: Long = 12_000): IpInfo? {
         val job = io.async { lookupIp() }
         return withTimeoutOrNull(timeoutMs) { job.await() } ?: run { job.cancel(); null }
     }
@@ -42,6 +44,11 @@ object Net {
         runCatching {
             val o = get("https://ipinfo.io/json")
             IpInfo(o.getString("ip"), o.optString("country"), o.optString("city"))
+        }.recoverCatching {
+            // Cloudflare: molto affidabile, risponde "ip=..." e "loc=XX" in testo semplice
+            val t = getText("https://www.cloudflare.com/cdn-cgi/trace")
+            val kv = t.lines().mapNotNull { l -> l.split('=', limit = 2).takeIf { it.size == 2 }?.let { it[0] to it[1] } }.toMap()
+            IpInfo(kv.getValue("ip"), kv["loc"].orEmpty(), "")
         }.recoverCatching {
             val o = get("https://api.country.is/")
             IpInfo(o.getString("ip"), o.optString("country"), "")

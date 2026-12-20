@@ -186,8 +186,9 @@ object Vpn {
         ipJob = scope.launch {
             _state.update { it.copy(checkingIp = true) }
             var info: IpInfo? = null
-            for (attempt in 1..3) {
-                delay(if (attempt == 1) 800L else 2500L)
+            // Dopo una (ri)connessione WireGuard può impiegare qualche secondo per la prima stretta di mano.
+            for (attempt in 1..4) {
+                delay(longArrayOf(800L, 2000L, 3000L, 4000L)[attempt - 1])
                 info = Net.myIp()
                 if (info != null) break
             }
