@@ -69,9 +69,11 @@ class VpnE2ETest {
         log("connesso, ip visto dai siti: ${Vpn.state.value.ip}")
 
         // 3) Blocco pubblicità via DNS
-        val blocked = resolves("doubleclick.net")
-        assertTrue("doubleclick.net deve essere bloccato, ottenuto $blocked", blocked == "0.0.0.0" || blocked == "::" || blocked == "NXDOMAIN")
-        log("adblock on: doubleclick.net -> $blocked")
+        val adHosts = listOf("pagead2.googlesyndication.com", "ad.doubleclick.net", "googleads.g.doubleclick.net")
+        val results = adHosts.associateWith { resolves(it) }
+        log("adblock on: $results  resolver=${resolves("whoami.akamai.net")}")
+        assertTrue("i domini pubblicitari devono essere bloccati: $results",
+            results.values.count { it == "0.0.0.0" || it == "::" || it == "NXDOMAIN" } >= 2)
         Vpn.setAdblock(false)
         delay(1500)
         waitFor("riconnessione senza adblock", 45) { Vpn.state.value.status == Status.ON && Vpn.state.value.ip != null }

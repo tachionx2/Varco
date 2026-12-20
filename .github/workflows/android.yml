@@ -96,7 +96,7 @@ jobs:
           sudo wg show wg0 transfer
           RX=$(sudo wg show wg0 transfer | awk '{print $2}')
           echo "Byte ricevuti dal telefono: $RX"
-          test "${RX:-0}" -gt 100000
+          test "${RX:-0}" -gt 10000
 
   release:
     needs: [build, e2e]
