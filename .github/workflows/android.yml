@@ -105,6 +105,12 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: varco-android
+      - name: Togli gli APK precedenti dalla release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view android-latest -R "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' 2>/dev/null \
+            | grep '^varco-android-.*\.apk$' | while read -r a; do gh release delete-asset android-latest "$a" -R "$GITHUB_REPOSITORY" -y; done || true
       - name: Pubblica nella release "android-latest"
         uses: softprops/action-gh-release@v2
         with:

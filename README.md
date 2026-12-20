@@ -1,10 +1,15 @@
 # Varco — VPN personale con blocco pubblicità
 
-Fase 1: **estensione per Chrome, Edge e Firefox** (anche Firefox per Android) + **script per il tuo server**.
-Fasi successive: app Windows/Mac/Linux e Android (VPN di sistema, VPN Gate, Tor, VPN di lavoro/università), poi iOS e Safari.
+- **Estensione** per Chrome, Edge e Firefox (anche Firefox per Android)
+- **App Android** (VPN di sistema WireGuard per tutte le app)
+- **Script server** per creare il tuo server VPN su un VPS
+
+In arrivo: app Windows/Mac/Linux, VPN Gate e Tor nell'app, VPN di lavoro/università (OpenVPN/AnyConnect), iOS e Safari.
+Come controllare che tutto funzioni: [docs/COME-VERIFICARE.md](docs/COME-VERIFICARE.md).
 
 ```
 varco/
+├── android/            app Android (Kotlin, Jetpack Compose, WireGuard)
 ├── extension/          estensione (sorgenti in src/, pacchetti pronti in dist/)
 ├── server/install.sh   installa il tuo server su un VPS (proxy HTTPS + WireGuard)
 ├── tools/              rigenerazione liste pubblicità e icone
@@ -36,6 +41,25 @@ Il certificato HTTPS si rinnova da solo. Il server non tiene registri delle visi
 | Firefox per Android | dopo la pubblicazione su addons.mozilla.org |
 
 Poi apri il popup, tocca **Aggiungi il tuo primo server**, incolla il codice e premi il pulsante grande.
+
+## 3. App Android
+
+L'APK si scarica dalla release **android-latest** del repository, che si aggiorna a ogni modifica. Ogni versione viene compilata e **provata automaticamente** su un emulatore Android 14 collegato a un vero server WireGuard. Le prove coprono: connessione, blocco pubblicità DNS, app escluse, pausa con ripresa automatica, disconnessione e server irraggiungibile.
+
+1. Sul telefono apri l'APK e consenti "Installa app sconosciute".
+2. In Varco tocca **Aggiungi il tuo primo server** → **Inquadra il QR** e inquadra il QR mostrato da `install.sh`.
+3. Tocca il pulsante grande e accetta la richiesta VPN di Android.
+
+Funzioni:
+- un tocco per connettere e scelta del server per paese
+- pausa (5 min – 3 ore o a scelta) con ripresa automatica e notifica "Riprendi ora"
+- blocco pubblicità in tutte le app tramite i DNS gratuiti di AdGuard
+- app escluse dalla VPN (banca, lavoro)
+- interruttore rapido nella tendina
+- kill switch tramite "VPN sempre attiva" di Android
+- importazione da QR, file `.conf` o testo: funziona anche con i profili WireGuard dell'ufficio o dell'università
+
+La firma dell'APK è una chiave di prova (`android/keystore/varco-test.jks`), adatta all'installazione manuale. Prima di pubblicare sul Play Store va creata una chiave privata, da tenere fuori dal repository.
 
 ## Cosa fa l'estensione
 
