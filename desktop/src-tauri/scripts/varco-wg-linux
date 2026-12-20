@@ -14,9 +14,14 @@ BACKUP=/run/varco-resolv.conf
 #  - "resolvconf": c'è resolvconf, oppure systemd-resolved attivo (resolvectl fa da resolvconf)
 #  - "file": nessuno dei due (es. Debian senza resolved): scrivo /etc/resolv.conf e lo ripristino allo spegnimento
 DNSMODE="file"
+resolved_ok() { command -v resolvectl >/dev/null 2>&1 && resolvectl status >/dev/null 2>&1; }
 if command -v resolvconf >/dev/null 2>&1; then
-  DNSMODE=resolvconf
-elif command -v resolvectl >/dev/null 2>&1 && resolvectl status >/dev/null 2>&1; then
+  # Spesso "resolvconf" è solo un collegamento a resolvectl: funziona solo se systemd-resolved è attivo.
+  case "$(basename "$(readlink -f "$(command -v resolvconf)")")" in
+    resolvectl|systemctl|systemd-resolve) resolved_ok && DNSMODE=resolvconf ;;
+    *) DNSMODE=resolvconf ;;
+  esac
+elif resolved_ok; then
   shim=/run/varco-shim; mkdir -p "$shim"; ln -sf "$(command -v resolvectl)" "$shim/resolvconf"
   export PATH="$shim:$PATH"
   DNSMODE=resolvconf
