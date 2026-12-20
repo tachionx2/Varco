@@ -1,6 +1,10 @@
 package app.varco.vpn
 
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.net.HttpURLConnection
@@ -9,7 +13,7 @@ import java.net.URL
 data class IpInfo(val ip: String, val country: String, val city: String)
 
 object Net {
-    private fun get(url: String, timeoutMs: Int = 8000): JSONObject {
+    private fun get(url: String, timeoutMs: Int = 6000): JSONObject {
         val c = URL(url).openConnection() as HttpURLConnection
         c.connectTimeout = timeoutMs
         c.readTimeout = timeoutMs
@@ -23,8 +27,18 @@ object Net {
         }
     }
 
-    /** Indirizzo con cui i siti ti vedono in questo momento. null se non c'è connessione. */
-    suspend fun myIp(): IpInfo? = withContext(Dispatchers.IO) {
+    private val io = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    /**
+     * Indirizzo con cui i siti ti vedono. null se non c'è connessione entro [timeoutMs]:
+     * la rete bloccata (server spento) non deve lasciare l'utente in attesa per minuti.
+     */
+    suspend fun myIp(timeoutMs: Long = 10_000): IpInfo? {
+        val job = io.async { lookupIp() }
+        return withTimeoutOrNull(timeoutMs) { job.await() } ?: run { job.cancel(); null }
+    }
+
+    private suspend fun lookupIp(): IpInfo? = withContext(Dispatchers.IO) {
         runCatching {
             val o = get("https://ipinfo.io/json")
             IpInfo(o.getString("ip"), o.optString("country"), o.optString("city"))
