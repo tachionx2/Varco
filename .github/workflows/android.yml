@@ -144,7 +144,7 @@ jobs:
             adb install -r android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
             adb shell appops set app.varco.vpn ACTIVATE_VPN allow
             adb shell am instrument -w -e wgConf "$WGCONF" -e ovpnConf "$OVPNCONF" -e class app.varco.vpn.VpnE2ETest app.varco.vpn.test/androidx.test.runner.AndroidJUnitRunner | tee /tmp/e2e.txt
-            adb logcat -d | grep -E "VARCO-E2E|AndroidRuntime|FATAL" > /tmp/logcat.txt || true
+            adb logcat -d | grep -E "VARCO|AndroidRuntime|FATAL" > /tmp/logcat.txt || true
             grep -q "^OK (" /tmp/e2e.txt
             adb shell cmd uimode night yes; adb shell am force-stop app.varco.vpn; adb shell am start -W -n app.varco.vpn/.MainActivity; sleep 5; adb exec-out screencap -p > /tmp/screen-scuro.png
             adb shell cmd uimode night no; adb shell am force-stop app.varco.vpn; adb shell am start -W -n app.varco.vpn/.MainActivity; sleep 5; adb exec-out screencap -p > /tmp/screen-chiaro.png
@@ -157,7 +157,8 @@ jobs:
       - name: Traffico passato dal server WireGuard
         if: always()
         run: |
-          cat /tmp/logcat.txt || true
+          grep -vE "VARCO-(OVPN|MGMT)" /tmp/logcat.txt || true
+          echo "--- OpenVPN (ultime righe)"; grep -E "VARCO-(OVPN|MGMT)" /tmp/logcat.txt | tail -80 || true
           sudo tail -15 /tmp/ovs/server.log || true
           sudo wg show wg0 transfer
           RX=$(sudo wg show wg0 transfer | awk '{print $2}')

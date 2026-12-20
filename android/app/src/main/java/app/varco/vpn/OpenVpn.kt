@@ -108,6 +108,7 @@ class OpenVpnSession(
         Thread({
             p.inputStream.bufferedReader().forEachLine { l ->
                 synchronized(log) { log.addLast(l); while (log.size > 40) log.removeFirst() }
+                android.util.Log.i("VARCO-OVPN", l)
             }
             val code = runCatching { p.waitFor() }.getOrDefault(-1)
             if (!stopping) onState("EXITED", "codice $code")
@@ -159,6 +160,7 @@ class OpenVpnSession(
     }
 
     private fun handle(line: String, fds: Array<FileDescriptor>?) {
+        android.util.Log.i("VARCO-MGMT", line.take(200))
         when {
             line.startsWith(">INFO:") -> { send("state on"); send("hold release") }
             line.startsWith(">HOLD:") -> send("hold release")
