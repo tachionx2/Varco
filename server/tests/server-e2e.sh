@@ -46,8 +46,10 @@ for _ in 1 2 3 4 5 6; do
   grep -q '"IsTor":true' <<<"$T" && break; sleep 5
 done
 grep -q '"IsTor":true' <<<"$T" && ok "profilo Tor: tutto il traffico esce da Tor ($T)" || fail "profilo Tor: $T"
-C=$(ip netns exec cli2 curl -s --max-time 30 https://api.country.is/ || true)
-grep -q '"country":"DE"' <<<"$C" && ok "profilo Tor: paese di uscita rispettato ($C)" || fail "uscita Tor non DE: $C"
+# paese del nodo di uscita secondo l'elenco ufficiale dei relay Tor (Onionoo)
+EXIT_IP=$(grep -o '"IP":"[^"]*"' <<<"$T" | cut -d'"' -f4)
+C=$(curl -s --max-time 30 "https://onionoo.torproject.org/details?search=$EXIT_IP&fields=country,exit_addresses" || true)
+grep -q '"country":"de"' <<<"$C" && ok "profilo Tor: nodo di uscita in Germania come richiesto ($EXIT_IP)" || fail "uscita Tor non DE: $C"
 ip netns exec cli2 ping -c1 -W3 1.1.1.1 >/dev/null 2>&1 && fail "profilo Tor: il ping (non-Tor) è uscito!" || ok "profilo Tor: traffico non-Tor bloccato (nessuna fuga)"
 ip netns exec cli2 getent hosts example.com >/dev/null && ok "profilo Tor: DNS risolto tramite Tor"
 
