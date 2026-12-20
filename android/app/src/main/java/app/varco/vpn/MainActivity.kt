@@ -81,7 +81,7 @@ class MainActivity : ComponentActivity() {
                         onPaste = { text -> importText(text, "Server ${Vpn.store.servers.size + 1}") },
                         onRename = { id, name, cc, user, pass -> Vpn.renameServer(id, name, cc, user, pass) },
                         onDelete = { Vpn.deleteServer(it) },
-                        onGate = { g -> withPermission { Vpn.useGate(g); screen = Screen.HOME } },
+                        onGate = { g, alts -> withPermission { Vpn.useGate(g, alts); screen = Screen.HOME } },
                         editRequest = editRequest, onEditHandled = { editRequest = null },
                     )
                     Screen.SETTINGS -> SettingsScreen(

@@ -251,7 +251,7 @@ fun ServersScreen(
     st: VpnState, message: String?, onMessageShown: () -> Unit, onBack: () -> Unit,
     onSelect: (String) -> Unit, onScan: () -> Unit, onFile: () -> Unit, onPaste: (String) -> Unit,
     onRename: (String, String, String, String?, String?) -> Unit, onDelete: (String) -> Unit,
-    onGate: (GateServer) -> Unit, editRequest: String?, onEditHandled: () -> Unit,
+    onGate: (GateServer, List<GateServer>) -> Unit, editRequest: String?, onEditHandled: () -> Unit,
 ) {
     var addMenu by remember { mutableStateOf(false) }
     var pasteDialog by remember { mutableStateOf(false) }
@@ -388,7 +388,7 @@ fun ServersScreen(
 
 // ======================================================================= SERVER GRATUITI
 @Composable
-private fun GateList(onPick: (GateServer) -> Unit) {
+private fun GateList(onPick: (GateServer, List<GateServer>) -> Unit) {
     val ctx = LocalContext.current
     var reload by remember { mutableStateOf(0) }
     var filter by remember { mutableStateOf("") }
@@ -436,7 +436,7 @@ private fun GateList(onPick: (GateServer) -> Unit) {
                             Surface(
                                 shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.surface,
                                 modifier = Modifier.fillMaxWidth().border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(12.dp))
-                                    .clickable { onPick(g) },
+                                    .clickable { onPick(g, list) },
                             ) {
                                 Row(Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                                     Column(Modifier.weight(1f)) {

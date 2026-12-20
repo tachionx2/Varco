@@ -157,7 +157,7 @@ class VpnE2ETest {
         val gate = runCatching { VpnGate.list(ctx, force = true) }
         log("VPN Gate: ${gate.getOrNull()?.size ?: 0} server, ${gate.getOrNull()?.map { it.country }?.distinct()?.size ?: 0} paesi ${gate.exceptionOrNull()?.message ?: ""}")
         gate.getOrNull()?.take(4)?.forEach { g ->
-            Vpn.useGate(g)
+            Vpn.useGate(g)  // senza alternative: provo esattamente questo server
             delay(1000)
             waitFor("tentativo VPN Gate", 70) { Vpn.state.value.status != Status.CONNECTING }
             runCatching { waitFor("verifica VPN Gate", 40) { Vpn.state.value.ip != null || Vpn.state.value.status != Status.ON } }

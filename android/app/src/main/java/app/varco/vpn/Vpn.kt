@@ -181,7 +181,8 @@ object Vpn {
                     _state.update { it.copy(status = Status.CONNECTING, ip = null) }
                 }
                 "AUTH_FAILED" -> {
-                    val msg = if (server.user.isBlank()) "Questo server chiede nome utente e password: inseriscili con Modifica nell'elenco dei server."
+                    val msg = if (server.source == SOURCE_VPNGATE) "Questo server gratuito non accetta nuove connessioni ora (pieno o limitato)."
+                    else if (server.user.isBlank()) "Questo server chiede nome utente e password: inseriscili con Modifica nell'elenco dei server."
                     else "Nome utente o password non accettati dal server."
                     if (!result.complete(msg)) { scope.launch { stopOpenVpn() }; setError(msg) }
                 }
@@ -341,13 +342,25 @@ object Vpn {
         publish()
     }
 
-    /** Usa un server gratuito VPN Gate: lo aggiunge (sostituendo il precedente gratuito) e si collega. */
-    fun useGate(g: GateServer) {
-        val s = g.toServer()
-        store.servers = store.servers.filter { it.source != SOURCE_VPNGATE || it.id == s.id }.filter { it.id != s.id } + s
-        store.selectedId = s.id
-        publish()
-        scope.launch { connect(); PauseService.stop(app) }
+    /**
+     * Usa un server gratuito VPN Gate: lo aggiunge (sostituendo il precedente gratuito) e si collega.
+     * I server dei volontari a volte sono pieni o spenti: in quel caso provo da solo i successivi
+     * dello stesso paese ([alternatives], già ordinati per qualità), fino a 3 tentativi.
+     */
+    fun useGate(g: GateServer, alternatives: List<GateServer> = emptyList()) {
+        scope.launch {
+            val tries = (listOf(g) + alternatives.filter { it.ip != g.ip }).take(3)
+            for ((i, cand) in tries.withIndex()) {
+                val s = cand.toServer()
+                store.servers = store.servers.filter { it.source != SOURCE_VPNGATE } + s
+                store.selectedId = s.id
+                publish()
+                val err = connect()
+                PauseService.stop(app)
+                if (err == null) return@launch
+                if (i < tries.size - 1) _state.update { it.copy(error = "$err Provo un altro server di ${countryName(cand.country)}…") }
+            }
+        }
     }
 
     fun deleteServer(id: String) {
