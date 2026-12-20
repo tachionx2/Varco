@@ -9,7 +9,15 @@ VARCO_DATA=$(mktemp -d); chown tester "$VARCO_DATA"
 v() { runuser -u tester -- env VARCO_DATA="$VARCO_DATA" timeout 180 "$REALBIN" "$@"; }
 BIN=v
 ok() { echo "$(date +%T) OK   $*"; }
-fail() { echo "$(date +%T) FAIL $*"; sudo ip netns exec srv wg show || true; ip route; resolvectl status 2>/dev/null | head -30; sudo wg show || true; exit 1; }
+diag() {
+  echo "--- server:"; ip netns exec srv wg show || true; ip netns exec srv iptables -t nat -L -v -n || true
+  ip netns exec srv sysctl net.ipv4.ip_forward || true
+  echo "--- client:"; wg show || true; ip rule; ip route show table all | grep -v "^local\|^broadcast" | head -20
+  iptables -t nat -L POSTROUTING -v -n || true; iptables -L FORWARD -v -n | head -8 || true
+  sysctl net.ipv4.ip_forward net.ipv4.conf.all.rp_filter net.ipv4.conf.vh.rp_filter || true
+  cat /etc/resolv.conf
+}
+fail() { echo "$(date +%T) FAIL $*"; diag; exit 1; }
 IF=$(ip -4 route show default | awk '{print $5; exit}')
 
 # --- server di prova nel namespace "srv"
@@ -42,7 +50,8 @@ AllowedIPs = 0.0.0.0/0
 PersistentKeepalive = 25
 EOF
 chmod 644 "$K/client.conf"; chmod 755 "$K"
-ok "server di prova pronto"
+ip netns exec srv curl -s --max-time 8 -o /dev/null https://www.cloudflare.com/cdn-cgi/trace || fail "il server di prova non raggiunge internet"
+ok "server di prova pronto e collegato a internet"
 
 REAL=$(curl -s --max-time 8 https://www.cloudflare.com/cdn-cgi/trace | awk -F= '/^ip=/{print $2}')
 
