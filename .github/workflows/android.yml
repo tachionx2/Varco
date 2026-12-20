@@ -124,7 +124,7 @@ jobs:
           { echo client; echo dev tun; echo proto udp; echo remote 10.0.2.2 1194; echo nobind; echo remote-cert-tls server
             echo auth-user-pass; echo "<ca>"; cat ca.crt; echo "</ca>"; } > client.ovpn
           echo "OVPNCONF=$(base64 -w0 client.ovpn)" >> "$GITHUB_ENV"
-          sleep 2; tail -3 $D/server.log
+          sleep 2; sudo tail -3 $D/server.log
       - name: Abilita KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -158,7 +158,7 @@ jobs:
         if: always()
         run: |
           cat /tmp/logcat.txt || true
-          tail -15 /tmp/ovs/server.log || true
+          sudo tail -15 /tmp/ovs/server.log || true
           sudo wg show wg0 transfer
           RX=$(sudo wg show wg0 transfer | awk '{print $2}')
           echo "Byte ricevuti dal telefono: $RX"
