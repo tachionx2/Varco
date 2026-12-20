@@ -1,0 +1,33 @@
+.wrap { max-width: 720px; margin: 0 auto; padding: 24px 16px 60px; display: flex; flex-direction: column; gap: 16px; }
+.top { display: flex; align-items: baseline; gap: 12px; }
+.brand { display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 20px; }
+.logo { width: 22px; height: 22px; border-radius: 7px; background: linear-gradient(135deg, var(--accent), var(--on)); }
+h2 { font-size: 16px; margin: 2px 0 6px; }
+h3 { font-size: 14px; margin: 16px 0 4px; }
+.card { padding: 16px 18px; }
+.small { font-size: 12.5px; }
+ul.small { padding-left: 18px; margin: 6px 0; }
+ul.small li { margin: 4px 0; }
+
+.srv-list { display: flex; flex-direction: column; gap: 6px; margin: 10px 0; }
+.srv-item { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; }
+.srv-item .n { flex: 1; min-width: 0; }
+.srv-item .n b { display: block; }
+.srv-item .n small { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+.srv-item.sel { border-color: var(--on); }
+.empty { color: var(--muted); padding: 10px 0; }
+
+details.add { border-top: 1px solid var(--line); padding: 10px 0 4px; }
+details.add summary { cursor: pointer; font-weight: 600; color: var(--accent); padding: 4px 0; }
+details.add textarea { margin: 8px 0; }
+.grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 12px; margin-top: 10px; }
+.grid label { display: flex; flex-direction: column; gap: 4px; font-size: 12.5px; color: var(--muted); }
+.grid .full { grid-column: 1 / -1; }
+@media (max-width: 520px) { .grid { grid-template-columns: 1fr; } }
+
+.chipset { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0 10px; min-height: 8px; }
+.pill { display: inline-flex; align-items: center; gap: 6px; padding: 4px 6px 4px 11px; border: 1px solid var(--line); border-radius: 99px; font-size: 13px; }
+.pill button { border: 0; background: transparent; cursor: pointer; color: var(--muted); font-size: 15px; line-height: 1; padding: 0 4px; }
+.pill button:hover { color: var(--err); }
+form.row input { flex: 1; max-width: 260px; }
+label.btn { display: inline-block; }

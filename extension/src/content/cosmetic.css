@@ -1,0 +1,18 @@
+/* Varco — nasconde i riquadri pubblicitari standard rimasti vuoti.
+   Lista volutamente prudente: solo selettori usati esclusivamente da reti pubblicitarie,
+   per non rompere i siti. */
+ins.adsbygoogle,
+div[id^="div-gpt-ad"],
+div[id^="google_ads_iframe"],
+iframe[id^="google_ads_iframe"],
+iframe[src*="doubleclick.net"],
+iframe[src*="googlesyndication.com"],
+iframe[src*="amazon-adsystem.com"],
+div[id^="taboola-"],
+div[class^="trc_rbox"],
+.OUTBRAIN,
+div[data-widget-id][class*="outbrain"],
+a[href*="doubleclick.net/"],
+a[href^="https://ad.doubleclick.net/"] {
+  display: none !important;
+}

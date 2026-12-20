@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="it">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Varco · Impostazioni</title>
+  <link rel="stylesheet" href="ui.css">
+  <link rel="stylesheet" href="options.css">
+</head>
+<body>
+  <div class="wrap">
+    <header class="top">
+      <div class="brand"><span class="logo"></span>Varco</div>
+      <div class="muted">Impostazioni</div>
+    </header>
+
+    <section class="card">
+      <h2>Server</h2>
+      <p class="muted">I server su cui passa la tua navigazione. Per crearne uno tuo usa lo script <b>install.sh</b> su un VPS: alla fine ti dà un codice da incollare qui.</p>
+      <div id="servers" class="srv-list"></div>
+
+      <details class="add" open id="add-code-box">
+        <summary>Aggiungi con codice</summary>
+        <textarea id="code" rows="3" placeholder="varco1:… (puoi incollarne più di uno)" spellcheck="false"></textarea>
+        <div class="row gap"><button class="btn" id="add-code">Aggiungi</button><span id="code-msg" class="msg"></span></div>
+      </details>
+
+      <details class="add" id="manual-box">
+        <summary>Aggiungi manualmente</summary>
+        <form id="manual" class="grid" autocomplete="off">
+          <input type="hidden" name="id">
+          <label>Nome<input type="text" name="name" placeholder="Es. Milano 1" required></label>
+          <label>Paese<select name="country" id="country"></select></label>
+          <label>Città<input type="text" name="city" placeholder="Facoltativa"></label>
+          <label>Tipo<select name="type"><option value="https">HTTPS (cifrato, consigliato)</option><option value="socks5">SOCKS5</option><option value="http">HTTP (non cifrato)</option></select></label>
+          <label>Indirizzo<input type="text" name="host" placeholder="vpn.esempio.it" required></label>
+          <label>Porta<input type="number" name="port" min="1" max="65535" value="443" required></label>
+          <label>Utente<input type="text" name="user" placeholder="Facoltativo"></label>
+          <label>Password<input type="password" name="pass" placeholder="Facoltativa"></label>
+          <div class="row gap full"><button class="btn" type="submit" id="manual-save">Salva server</button><button class="btn ghost" type="button" id="manual-cancel">Annulla</button><span id="manual-msg" class="msg"></span></div>
+        </form>
+        <p class="muted small">Nota: Chrome ed Edge non supportano utente e password sui server SOCKS5. Usa HTTPS.</p>
+      </details>
+
+      <details class="add">
+        <summary>Aggiungi Tor</summary>
+        <p class="muted small">Tor rende la navigazione molto più anonima ma più lenta, e non permette di scegliere il paese. Deve essere aperto Tor Browser (o installato il servizio Tor) su questo computer.</p>
+        <div class="row gap"><button class="btn ghost" id="tor-browser">Tor Browser (porta 9150)</button><button class="btn ghost" id="tor-service">Servizio Tor (porta 9050)</button></div>
+      </details>
+    </section>
+
+    <section class="card">
+      <h2>Pubblicità</h2>
+      <label class="switch-row"><span><b>Blocca pubblicità e tracciamento</b><small>Su tutti i siti, in silenzio</small></span><input type="checkbox" class="switch" id="adblock"></label>
+      <label class="switch-row"><span><b>Togli gli spot da YouTube</b><small>Prima, durante e dopo i video</small></span><input type="checkbox" class="switch" id="youtube"></label>
+      <h3>Siti dove la pubblicità è permessa</h3>
+      <p class="muted small">Se un sito non si apre perché vuole la pubblicità, aggiungilo qui (o spegni l'interruttore dal popup sul sito stesso).</p>
+      <div class="chipset" id="adAllow"></div>
+      <form class="row gap" id="adAllow-add"><input type="text" placeholder="esempio.it"><button class="btn small" type="submit">Aggiungi</button></form>
+    </section>
+
+    <section class="card">
+      <h2>Privacy e VPN</h2>
+      <label class="switch-row"><span><b>Proteggi il mio indirizzo reale (WebRTC)</b><small>Impedisce alle videochiamate e ai siti di scoprire il tuo IP vero</small></span><input type="checkbox" class="switch" id="webrtc"></label>
+      <h3>Siti fuori dalla VPN</h3>
+      <p class="muted small">Questi siti usano la tua connessione normale (utile per banca, intranet o siti che bloccano le VPN). Reti locali e nomi interni sono sempre esclusi.</p>
+      <div class="chipset" id="vpnBypass"></div>
+      <form class="row gap" id="vpnBypass-add"><input type="text" placeholder="banca.it"><button class="btn small" type="submit">Aggiungi</button></form>
+    </section>
+
+    <section class="card">
+      <h2>Backup</h2>
+      <p class="muted small">Il file contiene anche le password dei server: conservalo con cura.</p>
+      <div class="row gap"><button class="btn ghost" id="export">Esporta impostazioni</button><label class="btn ghost">Importa…<input type="file" id="import" accept="application/json,.json" hidden></label><span id="backup-msg" class="msg"></span></div>
+    </section>
+
+    <section class="card">
+      <h2>Cosa fa e cosa non fa</h2>
+      <ul class="muted small">
+        <li>L'estensione protegge <b>solo il browser</b>. Per tutte le app del computer o del telefono serve l'app Varco (in arrivo) oppure, da subito, il profilo WireGuard creato dallo script del server.</li>
+        <li>Con un server HTTPS il traffico tra te e il server è cifrato. Dal server in poi i siti HTTPS restano cifrati come sempre.</li>
+        <li>Nessuna VPN rende anonimi al 100%: il gestore del server vede quali siti visiti. Con un server tuo quel gestore sei tu.</li>
+        <li>Se il server cade, la navigazione si ferma invece di uscire in chiaro (kill switch).</li>
+      </ul>
+      <p class="muted small" id="version"></p>
+    </section>
+  </div>
+  <script src="lib/core.js"></script>
+  <script src="options.js"></script>
+</body>
+</html>

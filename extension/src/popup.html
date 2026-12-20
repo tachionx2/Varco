@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="it">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Varco</title>
+  <link rel="stylesheet" href="ui.css">
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body class="popup">
+  <!-- Vista principale -->
+  <main id="view-main" class="view">
+    <header class="bar">
+      <div class="brand"><span class="logo" aria-hidden="true"></span>Varco</div>
+      <button class="icon-btn" id="open-options" title="Impostazioni" aria-label="Impostazioni">
+        <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path fill="currentColor" d="M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58a.49.49 0 0 0 .12-.61l-1.92-3.32a.49.49 0 0 0-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54a.48.48 0 0 0-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96a.49.49 0 0 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58a.49.49 0 0 0-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61l-2.01-1.58zM12 15.6a3.6 3.6 0 1 1 0-7.2 3.6 3.6 0 0 1 0 7.2z"/></svg>
+      </button>
+    </header>
+
+    <section class="hero">
+      <button id="power" class="power" aria-label="Attiva o disattiva la VPN">
+        <svg viewBox="0 0 24 24" width="42" height="42" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" d="M12 3v8M6.3 6.6a8 8 0 1 0 11.4 0"/></svg>
+      </button>
+      <div id="state-label" class="state-label">Non protetto</div>
+      <div id="ip-line" class="ip-line">&nbsp;</div>
+    </section>
+
+    <section id="error-box" class="notice error" hidden>
+      <div id="error-text"></div>
+      <div class="row gap">
+        <button class="btn small" id="retry">Riprova</button>
+        <button class="btn small ghost" id="err-disconnect">Disconnetti</button>
+      </div>
+    </section>
+
+    <button id="location" class="card location">
+      <span id="loc-flag" class="flag">🌐</span>
+      <span class="loc-text">
+        <span id="loc-name" class="loc-name">Scegli un server</span>
+        <span id="loc-sub" class="loc-sub">Nessun server configurato</span>
+      </span>
+      <span class="chev" aria-hidden="true">›</span>
+    </button>
+
+    <section id="pause-box" class="card" hidden>
+      <div id="pause-active" hidden class="row between">
+        <span id="pause-text">In pausa</span>
+        <button class="btn small" id="resume">Riprendi ora</button>
+      </div>
+      <div id="pause-choose">
+        <div class="label">Metti in pausa</div>
+        <div class="chips">
+          <button class="chip" data-min="5">5 min</button>
+          <button class="chip" data-min="15">15 min</button>
+          <button class="chip" data-min="60">1 ora</button>
+          <button class="chip" data-min="180">3 ore</button>
+          <button class="chip" id="pause-custom-toggle">Altro…</button>
+        </div>
+        <div id="pause-custom" class="row gap" hidden>
+          <input id="pause-num" type="number" min="1" max="999" value="30" aria-label="Durata">
+          <select id="pause-unit" aria-label="Unità"><option value="1">minuti</option><option value="60">ore</option></select>
+          <button class="btn small" id="pause-go">Pausa</button>
+        </div>
+      </div>
+    </section>
+
+    <section id="site-box" class="card site" hidden>
+      <div class="site-name" id="site-name"></div>
+      <label class="switch-row">
+        <span><b>Blocca pubblicità</b><small>Spegni se il sito non funziona</small></span>
+        <input type="checkbox" id="site-ads" class="switch">
+      </label>
+      <label class="switch-row">
+        <span><b>Usa la VPN</b><small>Spegni per banca, lavoro, ecc.</small></span>
+        <input type="checkbox" id="site-vpn" class="switch">
+      </label>
+    </section>
+  </main>
+
+  <!-- Elenco server -->
+  <main id="view-list" class="view" hidden>
+    <header class="bar">
+      <button class="icon-btn" id="list-back" aria-label="Indietro">‹</button>
+      <div class="title">Posizione</div>
+      <button class="icon-btn" id="list-add" title="Aggiungi server" aria-label="Aggiungi server">+</button>
+    </header>
+    <input id="search" class="search" type="search" placeholder="Cerca paese o città" autocomplete="off">
+    <div id="server-list" class="list"></div>
+  </main>
+
+  <!-- Aggiungi server -->
+  <main id="view-add" class="view" hidden>
+    <header class="bar">
+      <button class="icon-btn" id="add-back" aria-label="Indietro">‹</button>
+      <div class="title">Aggiungi server</div>
+      <span class="icon-btn"></span>
+    </header>
+    <p class="muted">Incolla il codice <b>varco1:…</b> che ti ha dato lo script di installazione del server.</p>
+    <textarea id="code" rows="5" placeholder="varco1:…" spellcheck="false"></textarea>
+    <div id="add-msg" class="msg"></div>
+    <button class="btn wide" id="add-go">Aggiungi</button>
+    <button class="btn wide ghost" id="add-more">Altre opzioni (manuale, Tor)…</button>
+  </main>
+
+  <script src="lib/core.js"></script>
+  <script src="popup.js"></script>
+</body>
+</html>

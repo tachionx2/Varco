@@ -1,0 +1,30 @@
+name: Estensione browser
+
+on:
+  push:
+    branches: [main]
+    paths: ["extension/**", "tools/**", "tests/core.test.mjs", ".github/workflows/extension.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: node tools/build-rules.mjs
+      - run: node --test tests/core.test.mjs
+      - run: node extension/build.mjs
+      - run: npx --yes web-ext@8 lint -s extension/dist/firefox --self-hosted
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: extension-latest
+          name: Varco estensione (ultima versione)
+          prerelease: true
+          make_latest: false
+          files: extension/dist/*.zip

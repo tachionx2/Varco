@@ -1,0 +1,60 @@
+plugins {
+    id("com.android.application")
+    id("org.jetbrains.kotlin.android")
+    id("org.jetbrains.kotlin.plugin.compose")
+}
+
+android {
+    namespace = "app.varco.vpn"
+    compileSdk = 35
+
+    defaultConfig {
+        applicationId = "app.varco.vpn"
+        minSdk = 24
+        targetSdk = 35
+        versionCode = (System.getenv("VARCO_BUILD") ?: "1").toInt()
+        versionName = "0.1." + (System.getenv("VARCO_BUILD") ?: "0")
+    }
+
+    signingConfigs {
+        // Chiave di firma per le versioni di prova installate a mano.
+        // Prima di pubblicare sul Play Store sostituirla con una chiave privata (vedi README).
+        create("varco") {
+            storeFile = rootProject.file("keystore/varco-test.jks")
+            storePassword = "varco-test"
+            keyAlias = "varco"
+            keyPassword = "varco-test"
+        }
+    }
+
+    buildTypes {
+        release {
+            isMinifyEnabled = false
+            signingConfig = signingConfigs.getByName("varco")
+        }
+        debug {
+            signingConfig = signingConfigs.getByName("varco")
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+    kotlinOptions { jvmTarget = "17" }
+    buildFeatures { compose = true }
+    packaging { jniLibs { useLegacyPackaging = true } }
+}
+
+dependencies {
+    implementation("com.wireguard.android:tunnel:1.0.20230706")
+    implementation("com.journeyapps:zxing-android-embedded:4.3.0")
+    implementation("androidx.core:core-ktx:1.13.1")
+    implementation("androidx.activity:activity-compose:1.9.3")
+    implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")
+    implementation(platform("androidx.compose:compose-bom:2024.12.01"))
+    implementation("androidx.compose.ui:ui")
+    implementation("androidx.compose.material3:material3")
+    implementation("androidx.compose.material:material-icons-core")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+}
