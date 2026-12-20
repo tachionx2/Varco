@@ -45,6 +45,7 @@ object Vpn {
     private val ADBLOCK_DNS = "94.140.14.14, 94.140.15.15, 2a10:50c0::ad1:ff, 2a10:50c0::ad2:ff"
     private const val DEFAULT_DNS = "1.1.1.1, 9.9.9.9"
     const val SOURCE_VPNGATE = "vpngate"
+    private const val CONNECTED_OK = "\u0000ok"
 
     private lateinit var app: Context
     lateinit var store: Store
@@ -198,7 +199,14 @@ object Vpn {
         ref.set(session)
         ovpn = session
         withContext(Dispatchers.IO) { session.start() }
-        val err = withTimeoutOrNull(45_000) { result.await() } ?: "Il server non risponde (OpenVPN): prova un altro server."
+        // result: null = collegato, testo = errore. withTimeoutOrNull restituisce null anche allo scadere,
+        // quindi distinguo i due casi con un valore esplicito.
+        val outcome = withTimeoutOrNull(45_000) { result.await() ?: CONNECTED_OK }
+        val err = when (outcome) {
+            CONNECTED_OK -> null
+            null -> "Il server non risponde (OpenVPN): prova un altro server."
+            else -> outcome
+        }
         if (err != null) {
             stopOpenVpn()
             throw IllegalStateException(err)
