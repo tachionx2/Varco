@@ -39,8 +39,16 @@ case "${1:-}" in
     install -d -m 0700 /etc/wireguard
     install -m 0600 "$tmp" "$CONF"
     if [ -e /sys/class/net/$IF ]; then wg-quick down $IF >/dev/null 2>&1 || ip link del $IF 2>/dev/null || true; fi
-    wg-quick up $IF 2>&1 | grep -vE '^\[#\]' >&2 || true
-    [ -e /sys/class/net/$IF ] || { restore_dns; echo "WireGuard non è partito" >&2; exit 3; }
+    log=$(mktemp)
+    wg-quick up $IF >"$log" 2>&1 || true
+    if [ ! -e /sys/class/net/$IF ]; then
+      restore_dns
+      grep -vE '^\[#\]' "$log" | tail -3 >&2 || true
+      echo "WireGuard non è partito" >&2
+      cp "$log" /run/varco-last-error.log 2>/dev/null || true
+      rm -f "$log"; exit 3
+    fi
+    rm -f "$log"
     if [ -n "${DNS// /}" ]; then
       [ -f "$BACKUP" ] || cat /etc/resolv.conf > "$BACKUP" 2>/dev/null || : > "$BACKUP"
       { echo "# Varco VPN: DNS del tunnel (ripristinato allo spegnimento)"; for d in $DNS; do echo "nameserver $d"; done; } > /etc/resolv.conf

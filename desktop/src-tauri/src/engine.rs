@@ -28,8 +28,9 @@ fn run(cmd: &mut Command, input: Option<&str>) -> Result<String, String> {
         Ok(stdout)
     } else {
         let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
-        let last = err.lines().filter(|l| !l.trim().is_empty()).last().unwrap_or("").to_string();
-        Err(if last.is_empty() { format!("errore (codice {:?})", out.status.code()) } else { last })
+        let lines: Vec<&str> = err.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+        let tail = lines[lines.len().saturating_sub(3)..].join(" — ");
+        Err(if tail.is_empty() { format!("errore (codice {:?})", out.status.code()) } else { tail })
     }
 }
 

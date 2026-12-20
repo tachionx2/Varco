@@ -47,7 +47,7 @@ ok "server di prova pronto"
 REAL=$(curl -s --max-time 8 https://www.cloudflare.com/cdn-cgi/trace | awk -F= '/^ip=/{print $2}')
 
 grep -q "CI Linux" <<<"$($BIN --cli import "$K/client.conf")" && ok "import profilo con nome" || fail "import"
-$BIN --cli connect >/dev/null || fail "connect"
+$BIN --cli connect >/dev/null || { cat /run/varco-last-error.log 2>/dev/null; fail "connect"; }
 ST=$($BIN --cli wait on 60); grep -q '"status":"on"' <<<"$ST" && grep -q '"ip":{' <<<"$ST" || fail "connessione verificata: $ST"
 ok "connesso e verificato: $(echo "$ST" | grep -o '"ip":{[^}]*}')"
 [ -e /sys/class/net/varco ] && ok "interfaccia varco attiva" || fail "interfaccia"
