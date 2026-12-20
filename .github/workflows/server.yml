@@ -1,0 +1,26 @@
+name: Server
+
+on:
+  push:
+    branches: [main]
+    paths: ["server/**", ".github/workflows/server.yml"]
+  workflow_dispatch:
+
+jobs:
+  # install.sh provato davvero: VPN, Tor sopra la VPN con paese di uscita, proxy per l'estensione.
+  e2e:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Controllo script
+        run: sudo apt-get install -y -qq shellcheck >/dev/null && shellcheck server/install.sh && shellcheck -S warning server/tests/server-e2e.sh
+      - name: Prova completa in contenitore isolato
+        timeout-minutes: 25
+        run: |
+          sudo modprobe wireguard
+          docker run --rm --privileged -v "$PWD":/src -w /src/server ubuntu:24.04 bash -c '
+            set -e
+            export DEBIAN_FRONTEND=noninteractive
+            apt-get update -qq && apt-get install -y -qq curl iproute2 iptables ca-certificates >/dev/null
+            bash tests/server-e2e.sh'

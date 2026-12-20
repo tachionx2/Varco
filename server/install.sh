@@ -3,10 +3,12 @@
 #  Varco — installazione del tuo server VPN personale
 #  Per VPS con Ubuntu 22.04/24.04 o Debian 12/13 (da root).
 #
-#  Crea due servizi sullo stesso server:
+#  Crea sullo stesso server:
 #   1) Proxy HTTPS cifrato con password  -> per l'estensione Varco nel browser
 #   2) WireGuard                          -> VPN completa per PC e telefono
 #                                            (app Varco o app ufficiale WireGuard)
+#   3) Tor sopra la VPN                   -> profili "· Tor": tutto il traffico esce dalla rete Tor
+#                                            (anonimato forte), con paese di uscita a scelta
 #
 #  Uso:
 #    curl -fsSL <url>/install.sh -o install.sh && sudo bash install.sh
@@ -18,7 +20,10 @@
 #    --country XX       codice paese (rilevato da solo)
 #    --city NOME        città (rilevata da sola)
 #    --no-wireguard     installa solo il proxy per il browser
+#    --no-tor           non installa Tor
+#    --tor-exit XX      paese di uscita di Tor (es. IT, DE, US) oppure "auto" (default)
 #    --add-client NOME  crea un altro profilo WireGuard (un dispositivo = un profilo)
+#    --add-tor-client NOME  crea un altro profilo "Tor sopra la VPN"
 #    --show             mostra di nuovo codici e profili
 #    --uninstall        rimuove la configurazione Varco
 # =============================================================================
@@ -32,8 +37,14 @@ WG_PORT=51820
 WG_NET4=10.66.66
 WG_NET6=fd42:66:66
 PROXY_PORT=443
+# Tor sopra la VPN: interfaccia WireGuard separata, tutto il suo traffico entra in Tor
+WGT_IF=wg1
+WGT_PORT=51821
+WGT_NET4=10.67.67
+WGT_NET6=fd42:67:67
+TOR_PROXY_PORT=8443
 
-DOMAIN="" EMAIL="" NAME="" COUNTRY="" CITY="" WITH_WG=1 ACTION=install CLIENT=""
+DOMAIN="" EMAIL="" NAME="" COUNTRY="" CITY="" WITH_WG=1 WITH_TOR="" TOR_EXIT="" ACTION=install CLIENT=""
 
 c_ok=$'\e[32m' c_warn=$'\e[33m' c_err=$'\e[31m' c_b=$'\e[1m' c_0=$'\e[0m'
 say()  { printf '%s\n' "${c_b}==>${c_0} $*"; }
@@ -50,10 +61,13 @@ while [[ $# -gt 0 ]]; do
     --country) COUNTRY="${2:-}"; shift 2 ;;
     --city) CITY="${2:-}"; shift 2 ;;
     --no-wireguard) WITH_WG=0; shift ;;
+    --no-tor) WITH_TOR=0; shift ;;
+    --tor-exit) TOR_EXIT="${2:-}"; shift 2 ;;
     --add-client) ACTION=add-client; CLIENT="${2:-}"; shift 2 ;;
+    --add-tor-client) ACTION=add-tor-client; CLIENT="${2:-}"; shift 2 ;;
     --show) ACTION=show; shift ;;
     --uninstall) ACTION=uninstall; shift ;;
-    -h|--help) sed -n '2,26p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,32p' "$0"; exit 0 ;;
     *) die "Opzione sconosciuta: $1 (usa --help)" ;;
   esac
 done
@@ -92,13 +106,17 @@ CITY=$CITY
 PROXY_USER=$PROXY_USER
 PROXY_PASS=$PROXY_PASS
 WITH_WG=$WITH_WG
+WITH_TOR=$WITH_TOR
+TOR_EXIT=$TOR_EXIT
 EOF
   )
 }
 
+# import_code [porta] [nome] [paese]
 import_code() {
-  jq -cn --arg n "$NAME" --arg c "$COUNTRY" --arg ci "$CITY" --arg h "$DOMAIN" \
-    --arg u "$PROXY_USER" --arg pw "$PROXY_PASS" --argjson p "$PROXY_PORT" \
+  local port=${1:-$PROXY_PORT} name=${2:-$NAME} cc=${3-$COUNTRY}
+  jq -cn --arg n "$name" --arg c "$cc" --arg ci "$CITY" --arg h "$DOMAIN" \
+    --arg u "$PROXY_USER" --arg pw "$PROXY_PASS" --argjson p "$port" \
     '{n:$n,c:$c,ci:$ci,t:"https",h:$h,p:$p,u:$u,pw:$pw}' | b64url | sed 's/^/varco1:/'
 }
 
@@ -109,6 +127,7 @@ install_packages() {
   apt-get update -qq
   local pkgs=(curl jq openssl apache2-utils certbot iptables iproute2 ca-certificates)
   [[ $WITH_WG -eq 1 ]] && pkgs+=(wireguard-tools qrencode)
+  [[ $WITH_TOR -eq 1 ]] && pkgs+=(tor)
   apt-get install -y -qq "${pkgs[@]}" >/dev/null
   # Squid con supporto TLS (su Debian/Ubuntu si chiama squid-openssl)
   if apt-cache show squid-openssl >/dev/null 2>&1; then
@@ -173,6 +192,7 @@ setup_proxy() {
 # Varco — proxy HTTPS privato. Generato da install.sh: le modifiche manuali vengono sovrascritte.
 https_port $PROXY_PORT tls-cert=$SQUID_DIR/fullchain.pem tls-key=$SQUID_DIR/privkey.pem options=NO_SSLv3,NO_TLSv1,NO_TLSv1_1
 http_port 127.0.0.1:3128
+$(squid_tor_port)
 
 auth_param basic program $helper $SQUID_DIR/passwd
 auth_param basic realm Varco
@@ -187,6 +207,7 @@ acl authenticated proxy_auth REQUIRED
 acl to_private dst 0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 127.0.0.0/8 169.254.0.0/16 172.16.0.0/12 192.168.0.0/16 fc00::/7 fe80::/10 ::1
 
 http_access deny !authenticated
+$(squid_tor_access)
 http_access deny !Safe_ports
 http_access deny to_private
 http_access allow authenticated
@@ -223,6 +244,22 @@ EOF
   ok "Proxy attivo sulla porta $PROXY_PORT, password verificata"
 }
 
+# Porta "· Tor" del proxy: le connessioni HTTPS escono dalla rete Tor (solo HTTPS, come Tor Browser).
+squid_tor_port() {
+  [[ $WITH_TOR -eq 1 ]] || return 0
+  echo "https_port $TOR_PROXY_PORT tls-cert=$SQUID_DIR/fullchain.pem tls-key=$SQUID_DIR/privkey.pem options=NO_SSLv3,NO_TLSv1,NO_TLSv1_1 name=torport"
+  echo "acl torport myportname torport"
+  echo "cache_peer 127.0.0.1 parent 9080 0 no-query no-digest name=tor"
+  echo "cache_peer_access tor allow torport"
+  echo "cache_peer_access tor deny all"
+  echo "never_direct allow torport"
+}
+squid_tor_access() {
+  [[ $WITH_TOR -eq 1 ]] || return 0
+  echo "http_access allow torport CONNECT"
+  echo "http_access deny torport"
+}
+
 # Prova reale: senza password il proxy deve rispondere 407, con la password 403
 # (la destinazione di prova è interna, quindi bloccata di proposito: nessun traffico esce).
 verify_proxy() {
@@ -253,82 +290,185 @@ net.ipv6.conf.all.forwarding=1
 EOF
   sysctl -q -p /etc/sysctl.d/99-varco.conf 2>/dev/null || warn "Non riesco ad attivare l'inoltro dei pacchetti (normale nei container di prova)"
   [[ -f $WG_DIR/clients/varco-1.conf ]] || add_client_quiet "varco-1"
+  if [[ $WITH_TOR -eq 1 ]]; then [[ -f $WG_DIR/clients/tor-1.conf ]] || add_client_quiet "tor-1" tor; fi
   write_wg_conf
-  if has_systemd; then
-    systemctl enable "wg-quick@$WG_IF" >/dev/null 2>&1
-    systemctl restart "wg-quick@$WG_IF" || { journalctl -u "wg-quick@$WG_IF" -n 20 --no-pager >&2; die "WireGuard non si è avviato"; }
-    wg show "$WG_IF" >/dev/null || die "WireGuard non risulta attivo"
-  else
-    warn "systemd assente: avvia WireGuard a mano con 'wg-quick up $WG_IF'"
-  fi
+  svc_restart "wg-quick@$WG_IF"
+  wg show "$WG_IF" >/dev/null || die "WireGuard non risulta attivo"
   ok "WireGuard attivo sulla porta $WG_PORT (UDP)"
+  if [[ $WITH_TOR -eq 1 ]]; then
+    svc_restart "wg-quick@$WGT_IF"
+    wg show "$WGT_IF" >/dev/null || die "WireGuard per Tor non risulta attivo"
+  elif [[ -f $WG_DIR/$WGT_IF.conf ]]; then
+    # Tor disattivato con --no-tor: spengo l'interfaccia dedicata
+    if has_systemd; then systemctl disable --now "wg-quick@$WGT_IF" >/dev/null 2>&1 || true; else wg-quick down "$WGT_IF" >/dev/null 2>&1 || true; fi
+    rm -f "$WG_DIR/$WGT_IF.conf"
+  fi
 }
 
-# Riscrive sempre wg0.conf da zero: parte fissa + tutti i profili in peers.conf.
+# Riscrive sempre i file di configurazione da zero: parte fissa + tutti i profili.
 write_wg_conf() {
   local ifc; ifc=$(default_iface)
   [[ -n $ifc ]] || die "Interfaccia di rete principale non trovata"
   local up="iptables -t nat -A POSTROUTING -s $WG_NET4.0/24 -o $ifc -j MASQUERADE; iptables -A FORWARD -i $WG_IF -j ACCEPT; iptables -A FORWARD -o $WG_IF -m state --state RELATED,ESTABLISHED -j ACCEPT; ip6tables -t nat -A POSTROUTING -s $WG_NET6::/64 -o $ifc -j MASQUERADE || true; ip6tables -A FORWARD -i $WG_IF -j ACCEPT || true; ip6tables -A FORWARD -o $WG_IF -m state --state RELATED,ESTABLISHED -j ACCEPT || true"
-  local down=${up//-A /-D }
-  ( umask 077
-    {
-      echo "# Varco — generato da install.sh: i profili stanno in peers.conf"
-      echo "[Interface]"
-      echo "Address = $WG_NET4.1/24, $WG_NET6::1/64"
-      echo "ListenPort = $WG_PORT"
-      echo "PrivateKey = $(cat "$WG_DIR/server.key")"
-      echo "PostUp = $up"
-      echo "PostDown = $down"
-      cat "$WG_DIR/peers.conf" 2>/dev/null || true
-    } >"$WG_DIR/$WG_IF.conf.new"
-    mv "$WG_DIR/$WG_IF.conf.new" "$WG_DIR/$WG_IF.conf" )
+  write_iface "$WG_IF" "$WG_NET4" "$WG_NET6" "$WG_PORT" "$WG_DIR/peers.conf" "$up"
+  if [[ $WITH_TOR -eq 1 ]]; then
+    # Tutto il TCP va nel proxy trasparente di Tor, il DNS nel DNS di Tor; il resto viene rifiutato (nessuna fuga).
+    local tup="iptables -t nat -A PREROUTING -i $WGT_IF -p udp --dport 53 -j REDIRECT --to-ports 5353; iptables -t nat -A PREROUTING -i $WGT_IF -p tcp --syn -j REDIRECT --to-ports 9040; iptables -I INPUT -i $WGT_IF -p tcp --dport 9040 -j ACCEPT; iptables -I INPUT -i $WGT_IF -p udp --dport 5353 -j ACCEPT; iptables -A FORWARD -i $WGT_IF -j REJECT; ip6tables -A FORWARD -i $WGT_IF -j REJECT || true"
+    write_iface "$WGT_IF" "$WGT_NET4" "$WGT_NET6" "$WGT_PORT" "$WG_DIR/peers-tor.conf" "$tup"
+  fi
 }
 
+# write_iface IF NET4 NET6 PORTA FILE_PROFILI POSTUP
+write_iface() {
+  local down=${6//-A /-D }
+  down=${down//-I /-D }
+  ( umask 077
+    {
+      echo "# Varco — generato da install.sh: i profili stanno in $(basename "$5")"
+      echo "[Interface]"
+      echo "Address = $2.1/24, $3::1/64"
+      echo "ListenPort = $4"
+      echo "PrivateKey = $(cat "$WG_DIR/server.key")"
+      echo "PostUp = $6"
+      echo "PostDown = $down"
+      cat "$5" 2>/dev/null || true
+    } >"$WG_DIR/$1.conf.new"
+    mv "$WG_DIR/$1.conf.new" "$WG_DIR/$1.conf" )
+}
+
+# (ri)avvia un servizio, anche senza systemd (contenitori di prova)
+svc_restart() {
+  local svc=$1
+  if has_systemd; then
+    systemctl enable "$svc" >/dev/null 2>&1 || true
+    systemctl restart "$svc" || { journalctl -u "$svc" -n 25 --no-pager >&2; die "Il servizio $svc non si è avviato"; }
+    return 0
+  fi
+  case "$svc" in
+    wg-quick@*) local i=${svc#wg-quick@}; wg-quick down "$i" >/dev/null 2>&1 || true; wg-quick up "$i" >/dev/null 2>&1 || die "WireGuard ($i) non si è avviato" ;;
+    tor@default|tor) pkill -x tor 2>/dev/null || true; sleep 1
+      install -d -o debian-tor -g debian-tor -m 2755 /run/tor
+      tor --defaults-torrc /usr/share/tor/tor-service-defaults-torrc -f /etc/tor/torrc --RunAsDaemon 1 >/tmp/varco-tor.log 2>&1 || true
+      sleep 2; pgrep -x tor >/dev/null || { tail -5 /tmp/varco-tor.log >&2; die "Tor non si è avviato"; } ;;
+  esac
+}
+
+# add_client_quiet NOME [tor]
 add_client_quiet() {
-  local name=$1 n key pub psk
+  local name=$1 kind=${2:-} n key pub psk
+  local peers="$WG_DIR/peers.conf" net4=$WG_NET4 net6=$WG_NET6 port=$WG_PORT dns="1.1.1.1, 9.9.9.9"
+  if [[ $kind == tor ]]; then
+    peers="$WG_DIR/peers-tor.conf" net4=$WGT_NET4 net6=$WGT_NET6 port=$WGT_PORT dns="$WGT_NET4.1"
+  fi
   [[ $name =~ ^[A-Za-z0-9_-]{1,32}$ ]] || die "Nome profilo non valido: usa lettere, numeri, - e _"
   [[ -f $WG_DIR/clients/$name.conf ]] && die "Il profilo $name esiste già"
-  n=$(( $(grep -c '^\[Peer\]' "$WG_DIR/peers.conf" 2>/dev/null || true) + 2 ))
+  n=$(( $(grep -c '^\[Peer\]' "$peers" 2>/dev/null || true) + 2 ))
   (( n < 254 )) || die "Raggiunto il numero massimo di profili"
   local old_umask; old_umask=$(umask); umask 077
   key=$(wg genkey); pub=$(wg pubkey <<<"$key"); psk=$(wg genpsk)
-  cat >>"$WG_DIR/peers.conf" <<EOF
+  cat >>"$peers" <<EOF
 
 [Peer]
 # $name
 PublicKey = $pub
 PresharedKey = $psk
-AllowedIPs = $WG_NET4.$n/32, $WG_NET6::$n/128
+AllowedIPs = $net4.$n/32, $net6::$n/128
 EOF
   local meta
-  meta=$(jq -cn --arg n "$NAME" --arg c "$COUNTRY" --arg ci "$CITY" '{n:$n,c:$c,ci:$ci}')
+  if [[ $kind == tor ]]; then
+    meta=$(tor_meta)
+  else
+    meta=$(jq -cn --arg n "$NAME" --arg c "$COUNTRY" --arg ci "$CITY" '{n:$n,c:$c,ci:$ci}')
+  fi
   cat >"$WG_DIR/clients/$name.conf" <<EOF
 # Varco: $meta
 [Interface]
 PrivateKey = $key
-Address = $WG_NET4.$n/32, $WG_NET6::$n/128
-DNS = 1.1.1.1, 9.9.9.9
+Address = $net4.$n/32, $net6::$n/128
+DNS = $dns
 
 [Peer]
 PublicKey = $(cat "$WG_DIR/server.pub")
 PresharedKey = $psk
-Endpoint = $PUBLIC_IP:$WG_PORT
+Endpoint = $PUBLIC_IP:$port
 AllowedIPs = 0.0.0.0/0, ::/0
 PersistentKeepalive = 25
 EOF
   umask "$old_umask"
 }
 
+# add_client [tor]
 add_client() {
   [[ -f $WG_DIR/$WG_IF.conf ]] || die "WireGuard non è installato su questo server"
   load_saved
-  add_client_quiet "$CLIENT"
+  local iface=$WG_IF
+  if [[ ${1:-} == tor ]]; then
+    [[ $WITH_TOR -eq 1 ]] || die "Tor non è installato su questo server (rilancia lo script senza --no-tor)"
+    iface=$WGT_IF
+  fi
+  add_client_quiet "$CLIENT" "${1:-}"
   write_wg_conf
-  if has_systemd && systemctl is-active --quiet "wg-quick@$WG_IF"; then
-    wg syncconf "$WG_IF" <(wg-quick strip "$WG_IF")
+  if wg show "$iface" >/dev/null 2>&1; then
+    wg syncconf "$iface" <(wg-quick strip "$iface")
   fi
   ok "Profilo $CLIENT creato"
   show_wg_client "$CLIENT"
+}
+
+# ----------------------------------------------------------------------------- Tor
+tor_exit_cc() { [[ $TOR_EXIT =~ ^[A-Z]{2}$ ]] && echo "$TOR_EXIT" || true; }
+tor_exit_label() { local c; c=$(tor_exit_cc); echo "${c:-automatica}"; }
+tor_meta() { jq -cn --arg n "$NAME · Tor" --arg c "$(tor_exit_cc)" --arg ci "Uscita Tor: $(tor_exit_label)" '{n:$n,c:$c,ci:$ci,tor:true}'; }
+
+setup_tor() {
+  [[ $WITH_TOR -eq 1 ]] || return 0
+  say "Configuro Tor sopra la VPN (uscita: $(tor_exit_label))…"
+  local block
+  block=$(
+    echo "## >>> Varco (generato da install.sh: non modificare questo blocco)"
+    echo "HTTPTunnelPort 127.0.0.1:9080"
+    if [[ $WITH_WG -eq 1 ]]; then
+      echo "VirtualAddrNetworkIPv4 10.192.0.0/10"
+      echo "AutomapHostsOnResolve 1"
+      echo "TransPort $WGT_NET4.1:9040 IsolateClientAddr IsolateDestAddr"
+      echo "DNSPort $WGT_NET4.1:5353"
+    fi
+    local cc; cc=$(tor_exit_cc)
+    if [[ -n $cc ]]; then
+      echo "ExitNodes {${cc,,}}"
+      echo "StrictNodes 1"
+    fi
+    echo "## <<< Varco"
+  )
+  touch /etc/tor/torrc
+  awk '/^## >>> Varco/{skip=1} !skip{print} /^## <<< Varco/{skip=0}' /etc/tor/torrc >/etc/tor/torrc.new
+  printf '%s\n' "$block" >>/etc/tor/torrc.new
+  mv /etc/tor/torrc.new /etc/tor/torrc
+  # All'avvio del server Tor deve partire dopo l'interfaccia WireGuard su cui ascolta.
+  if has_systemd && [[ $WITH_WG -eq 1 ]]; then
+    mkdir -p /etc/systemd/system/tor@default.service.d
+    printf '[Unit]\nAfter=wg-quick@%s.service\nWants=wg-quick@%s.service\n' "$WGT_IF" "$WGT_IF" >/etc/systemd/system/tor@default.service.d/varco.conf
+    systemctl daemon-reload
+  fi
+  # i profili Tor già creati mostrano il paese di uscita aggiornato
+  local f meta; meta=$(tor_meta)
+  for f in "$WG_DIR"/clients/*.conf; do
+    [[ -f $f ]] && grep -q '"tor":true' "$f" && sed -i "1s|^# Varco: .*|# Varco: ${meta//|/}|" "$f"
+  done
+  tor --verify-config -f /etc/tor/torrc >/tmp/varco-tor-check.log 2>&1 || { tail -5 /tmp/varco-tor-check.log >&2; die "Configurazione di Tor non valida"; }
+  if has_systemd; then systemctl enable tor >/dev/null 2>&1 || true; svc_restart tor@default; else svc_restart tor; fi
+  say "Attendo che Tor si colleghi alla sua rete (di solito meno di un minuto)…"
+  local i out=""
+  for i in $(seq 1 24); do
+    out=$(curl -s --noproxy '' --max-time 15 --proxy http://127.0.0.1:9080 https://check.torproject.org/api/ip 2>/dev/null || true)
+    grep -q '"IsTor":true' <<<"$out" && break
+    sleep 5
+  done
+  if grep -q '"IsTor":true' <<<"$out"; then
+    ok "Tor attivo: uscita $(jq -r .IP <<<"$out" 2>/dev/null) (paese di uscita: $(tor_exit_label))"
+  else
+    warn "Tor non è ancora collegato. Può servire qualche minuto in più (o la rete Tor è bloccata dal provider)."
+  fi
 }
 
 # ----------------------------------------------------------------------------- firewall
@@ -340,6 +480,10 @@ open_firewall() {
       ufw allow "$WG_PORT"/udp >/dev/null
       ufw route allow in on "$WG_IF" out on "$(default_iface)" >/dev/null
     fi
+    if [[ $WITH_TOR -eq 1 ]]; then
+      ufw allow "$TOR_PROXY_PORT"/tcp >/dev/null
+      [[ $WITH_WG -eq 1 ]] && ufw allow "$WGT_PORT"/udp >/dev/null
+    fi
     ok "Porte aperte"
   fi
 }
@@ -349,7 +493,11 @@ show_wg_client() {
   local f="$WG_DIR/clients/$1.conf"
   [[ -f $f ]] || return 0
   echo
-  echo "${c_b}VPN completa (WireGuard) — profilo \"$1\"${c_0}"
+  if [[ $1 == tor* ]] || grep -q '"tor":true' "$f"; then
+    echo "${c_b}Tor sopra la VPN — profilo \"$1\"${c_0} (uscita Tor: $(tor_exit_label))"
+  else
+    echo "${c_b}VPN completa (WireGuard) — profilo \"$1\"${c_0}"
+  fi
   echo "Inquadra il QR con l'app WireGuard (o Varco) sul telefono, oppure importa il file $f"
   command -v qrencode >/dev/null && qrencode -t ansiutf8 <"$f"
 }
@@ -364,13 +512,25 @@ summary() {
   echo "  $(import_code)"
   echo
   echo "Tienilo privato: contiene la password del server."
+  if [[ $WITH_TOR -eq 1 ]]; then
+    echo
+    echo "${c_b}Per l'estensione, Tor sopra la VPN${c_0} (uscita Tor: $(tor_exit_label)) — secondo codice:"
+    echo
+    echo "  $(import_code "$TOR_PROXY_PORT" "$NAME · Tor" "$(tor_exit_cc)")"
+  fi
   if [[ $WITH_WG -eq 1 ]]; then
     for f in "$WG_DIR"/clients/*.conf; do [[ -f $f ]] && show_wg_client "$(basename "$f" .conf)"; done
     echo "Per un altro dispositivo:  sudo bash $0 --add-client telefono"
+    [[ $WITH_TOR -eq 1 ]] && echo "Profilo Tor in più:        sudo bash $0 --add-tor-client telefono-tor"
   fi
+  [[ $WITH_TOR -eq 1 ]] && echo "Cambiare paese di uscita di Tor: sudo bash $0 --tor-exit DE   (oppure --tor-exit auto)"
   echo
   echo "Per rivedere tutto:        sudo bash $0 --show"
-  echo "Ricorda: se il provider ha un firewall (AWS, Oracle, Google Cloud…), apri TCP 80, TCP $PROXY_PORT e UDP $WG_PORT."
+  local ports="TCP 80, TCP $PROXY_PORT"
+  [[ $WITH_WG -eq 1 ]] && ports="$ports, UDP $WG_PORT"
+  [[ $WITH_TOR -eq 1 ]] && ports="$ports, TCP $TOR_PROXY_PORT"
+  [[ $WITH_TOR -eq 1 && $WITH_WG -eq 1 ]] && ports="$ports, UDP $WGT_PORT"
+  echo "Ricorda: se il provider ha un firewall (AWS, Oracle, Google Cloud…), apri $ports."
 }
 
 load_saved() {
@@ -378,19 +538,27 @@ load_saved() {
   DOMAIN=$(conf_get DOMAIN); PUBLIC_IP=$(conf_get PUBLIC_IP); NAME=$(conf_get NAME)
   COUNTRY=$(conf_get COUNTRY); CITY=$(conf_get CITY); PROXY_USER=$(conf_get PROXY_USER)
   PROXY_PASS=$(conf_get PROXY_PASS); WITH_WG=$(conf_get WITH_WG)
+  WITH_TOR=$(conf_get WITH_TOR); TOR_EXIT=$(conf_get TOR_EXIT)
+  [[ -n $WITH_TOR ]] || WITH_TOR=0
 }
 
 uninstall() {
   say "Rimuovo Varco…"
   if has_systemd; then
     systemctl disable --now "wg-quick@$WG_IF" 2>/dev/null || true
+    systemctl disable --now "wg-quick@$WGT_IF" 2>/dev/null || true
+    rm -rf /etc/systemd/system/tor@default.service.d/varco.conf
     systemctl disable --now squid 2>/dev/null || true
   fi
   [[ -f /etc/squid/squid.conf.orig ]] && mv /etc/squid/squid.conf.orig /etc/squid/squid.conf
   rm -rf "$SQUID_DIR" "$VARCO_DIR" /etc/sysctl.d/99-varco.conf /etc/letsencrypt/renewal-hooks/deploy/varco.sh
-  rm -f "$WG_DIR/$WG_IF.conf" "$WG_DIR/peers.conf" "$WG_DIR/server.key" "$WG_DIR/server.pub"
+  rm -f "$WG_DIR/$WG_IF.conf" "$WG_DIR/$WGT_IF.conf" "$WG_DIR/peers.conf" "$WG_DIR/peers-tor.conf" "$WG_DIR/server.key" "$WG_DIR/server.pub"
+  if [[ -f /etc/tor/torrc ]]; then
+    awk '/^## >>> Varco/{skip=1} !skip{print} /^## <<< Varco/{skip=0}' /etc/tor/torrc >/etc/tor/torrc.new && mv /etc/tor/torrc.new /etc/tor/torrc
+    has_systemd && systemctl restart tor 2>/dev/null || true
+  fi
   rm -rf "$WG_DIR/clients"
-  ok "Fatto. I pacchetti (squid, wireguard, certbot) restano installati."
+  ok "Fatto. I pacchetti (squid, wireguard, tor, certbot) restano installati."
 }
 
 # ----------------------------------------------------------------------------- main
@@ -398,12 +566,20 @@ case "$ACTION" in
   show) load_saved; summary; exit 0 ;;
   uninstall) uninstall; exit 0 ;;
   add-client) [[ -n $CLIENT ]] || die "Indica un nome: --add-client telefono"; add_client; exit 0 ;;
+  add-tor-client) [[ -n $CLIENT ]] || die "Indica un nome: --add-tor-client telefono-tor"; add_client tor; exit 0 ;;
 esac
 
 mkdir -p "$VARCO_DIR"; chmod 700 "$VARCO_DIR"
 if ! command -v curl >/dev/null || ! command -v openssl >/dev/null; then
   apt-get update -qq; apt-get install -y -qq curl openssl >/dev/null
 fi
+
+# Tor: attivo di default; una scelta fatta in un'installazione precedente resta valida
+[[ -n $WITH_TOR ]] || WITH_TOR=$(conf_get WITH_TOR)
+[[ -n $WITH_TOR ]] || WITH_TOR=1
+[[ -n $TOR_EXIT ]] || TOR_EXIT=$(conf_get TOR_EXIT)
+TOR_EXIT=$(tr '[:lower:]' '[:upper:]' <<<"${TOR_EXIT:-}")
+[[ $TOR_EXIT =~ ^[A-Z]{2}$ ]] || TOR_EXIT=""
 
 say "Rilevo l'indirizzo pubblico del server…"
 PUBLIC_IP=${VARCO_PUBLIC_IP:-$(public_ip)} || die "Indirizzo pubblico non rilevato: il server è connesso a internet?"
@@ -430,6 +606,7 @@ save_env
 
 open_firewall
 obtain_cert
-setup_proxy
 setup_wireguard
+setup_tor
+setup_proxy
 summary
