@@ -493,6 +493,9 @@ fun SettingsScreen(st: VpnState, onBack: () -> Unit, onApps: () -> Unit, onAdblo
                 )
                 Spacer(Modifier.height(6.dp))
                 Text("Versione ${BuildConfigHelper.version(LocalContext.current)}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("Include OpenVPN 2.6 (GPLv2, github.com/OpenVPN/openvpn) con mbed TLS (Apache 2.0), come programma separato, " +
+                    "e la libreria WireGuard (Apache 2.0). Server gratuiti: rete VPN Gate dell'Università di Tsukuba.",
+                    fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
     }

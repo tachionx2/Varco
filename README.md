@@ -6,7 +6,7 @@
 
 - **App desktop** per Windows, macOS e Linux (VPN completa con WireGuard, icona nell'area di notifica)
 
-In arrivo: VPN Gate e Tor nelle app, VPN di lavoro/università (OpenVPN/AnyConnect), iOS e Safari.
+In arrivo: VPN Gate e OpenVPN anche nell'app desktop, Tor da solo (senza server) nelle app, VPN di lavoro/università (OpenVPN/AnyConnect), iOS e Safari.
 Come controllare che tutto funzioni: [docs/COME-VERIFICARE.md](docs/COME-VERIFICARE.md).
 
 ```
@@ -61,6 +61,11 @@ Funzioni:
 - interruttore rapido nella tendina
 - kill switch tramite "VPN sempre attiva" di Android
 - importazione da QR, file `.conf` o testo: funziona anche con i profili WireGuard dell'ufficio o dell'università
+- **OpenVPN integrato**: profili `.ovpn` del lavoro o dell'università, con nome utente e password facoltativi
+- **Server gratuiti nel mondo** (rete VPN Gate): elenco per paese con ping e velocità; se un server è pieno, Varco ne prova da solo un altro dello stesso paese
+- **Tor sopra la VPN**: i profili "· Tor" creati da `install.sh` compaiono nel gruppo 🧅
+
+OpenVPN 2.6 è incluso come programma separato e non modificato (licenza GPLv2), compilato da `android/openvpn/build.sh`. Il codice di Varco resta proprietario.
 
 La firma dell'APK è una chiave di prova (`android/keystore/varco-test.jks`), adatta all'installazione manuale. Prima di pubblicare sul Play Store va creata una chiave privata, da tenere fuori dal repository.
 
