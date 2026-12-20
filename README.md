@@ -4,12 +4,15 @@
 - **App Android** (VPN di sistema WireGuard per tutte le app)
 - **Script server** per creare il tuo server VPN su un VPS
 
-In arrivo: app Windows/Mac/Linux, VPN Gate e Tor nell'app, VPN di lavoro/università (OpenVPN/AnyConnect), iOS e Safari.
+- **App desktop** per Windows, macOS e Linux (VPN completa con WireGuard, icona nell'area di notifica)
+
+In arrivo: VPN Gate e Tor nelle app, VPN di lavoro/università (OpenVPN/AnyConnect), iOS e Safari.
 Come controllare che tutto funzioni: [docs/COME-VERIFICARE.md](docs/COME-VERIFICARE.md).
 
 ```
 varco/
 ├── android/            app Android (Kotlin, Jetpack Compose, WireGuard)
+├── desktop/            app Windows/macOS/Linux (Tauri: Rust + interfaccia web)
 ├── extension/          estensione (sorgenti in src/, pacchetti pronti in dist/)
 ├── server/install.sh   installa il tuo server su un VPS (proxy HTTPS + WireGuard)
 ├── tools/              rigenerazione liste pubblicità e icone
@@ -60,6 +63,25 @@ Funzioni:
 - importazione da QR, file `.conf` o testo: funziona anche con i profili WireGuard dell'ufficio o dell'università
 
 La firma dell'APK è una chiave di prova (`android/keystore/varco-test.jks`), adatta all'installazione manuale. Prima di pubblicare sul Play Store va creata una chiave privata, da tenere fuori dal repository.
+
+## 4. App desktop (Windows, macOS, Linux)
+
+Gli installatori si scaricano dalla release **desktop-latest**.
+
+| Sistema | File | Prima volta |
+|---|---|---|
+| Windows | `Varco_…_x64-setup.exe` | Varco ti chiede di installare **WireGuard per Windows** (gratuito, ufficiale) e si apre come amministratore |
+| macOS | `Varco_…_universal.dmg` | Nel Terminale: `brew install wireguard-tools`. Al primo collegamento macOS chiede la password una sola volta |
+| Linux | `.deb` (Ubuntu/Debian) o `.rpm` (Fedora) | Nessuna: il pacchetto installa tutto, senza richieste di password |
+
+Aggiungi il server trascinando il file `.conf` creato da `install.sh` (in `/etc/wireguard/clients/` sul server) oppure incollandone il testo.
+La finestra si chiude nell'area di notifica: da lì Connetti, Pausa 15 min / 1 ora ed Esci.
+
+Le app non sono ancora firmate digitalmente:
+- su Windows clicca "Ulteriori informazioni" → "Esegui comunque";
+- su macOS fai clic destro sull'app → Apri.
+
+Sicurezza: i comandi contenuti nei profili (`PostUp` e simili) vengono sempre ignorati.
 
 ## Cosa fa l'estensione
 

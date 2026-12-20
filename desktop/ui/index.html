@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="it">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Varco</title>
+  <link rel="stylesheet" href="app.css">
+</head>
+<body class="popup">
+  <main id="view-main" class="view">
+    <header class="bar">
+      <div class="brand"><span class="logo" aria-hidden="true"></span>Varco</div>
+    </header>
+
+    <section id="engine-box" class="notice error" hidden>
+      <div id="engine-text"></div>
+      <div class="row gap"><button class="btn small" id="engine-btn" hidden>Scarica WireGuard</button></div>
+    </section>
+
+    <section class="hero">
+      <button id="power" class="power" aria-label="Attiva o disattiva la VPN">
+        <svg viewBox="0 0 24 24" width="42" height="42" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" d="M12 3v8M6.3 6.6a8 8 0 1 0 11.4 0"/></svg>
+      </button>
+      <div id="state-label" class="state-label">Non protetto</div>
+      <div id="ip-line" class="ip-line">&nbsp;</div>
+    </section>
+
+    <section id="error-box" class="notice error" hidden>
+      <div id="error-text"></div>
+      <div class="row gap"><button class="btn small" id="retry">Riprova</button><button class="btn small ghost" id="err-off">Disconnetti</button></div>
+    </section>
+
+    <button id="location" class="card location">
+      <span id="loc-flag" class="flag">🌐</span>
+      <span class="loc-text"><span id="loc-name" class="loc-name">Aggiungi il tuo primo server</span><span id="loc-sub" class="loc-sub">Incolla il profilo del tuo server</span></span>
+      <span class="chev" aria-hidden="true">›</span>
+    </button>
+
+    <section id="pause-box" class="card" hidden>
+      <div id="pause-active" class="row between" hidden>
+        <span id="pause-text">In pausa</span>
+        <button class="btn small" id="resume">Riprendi ora</button>
+      </div>
+      <div id="pause-choose">
+        <div class="label">Metti in pausa</div>
+        <div class="chips">
+          <button class="chip" data-min="5">5 min</button>
+          <button class="chip" data-min="15">15 min</button>
+          <button class="chip" data-min="60">1 ora</button>
+          <button class="chip" data-min="180">3 ore</button>
+          <button class="chip" id="pause-custom-toggle">Altro…</button>
+        </div>
+        <div id="pause-custom" class="row gap" hidden style="margin-top:10px">
+          <input id="pause-num" type="number" min="1" max="999" value="30" style="width:70px" aria-label="Durata">
+          <select id="pause-unit" aria-label="Unità"><option value="1">minuti</option><option value="60">ore</option></select>
+          <button class="btn small" id="pause-go">Pausa</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="card site">
+      <label class="switch-row">
+        <span><b>Blocca pubblicità</b><small>In tutte le app, tramite DNS anti-pubblicità</small></span>
+        <input type="checkbox" id="adblock" class="switch">
+      </label>
+    </section>
+    <div class="foot">Chiudere la finestra lascia Varco attivo nell'area di notifica · <a id="verify">Verifica la protezione</a></div>
+  </main>
+
+  <main id="view-list" class="view" hidden>
+    <header class="bar">
+      <button class="icon-btn" id="list-back" aria-label="Indietro">‹</button>
+      <div class="title">Posizione</div>
+      <button class="icon-btn" id="list-add" title="Aggiungi server" aria-label="Aggiungi server">+</button>
+    </header>
+    <input id="search" class="search" type="search" placeholder="Cerca paese o città" autocomplete="off">
+    <div id="server-list" class="list"></div>
+  </main>
+
+  <main id="view-add" class="view" hidden>
+    <header class="bar">
+      <button class="icon-btn" id="add-back" aria-label="Indietro">‹</button>
+      <div class="title">Aggiungi server</div>
+      <span class="icon-btn"></span>
+    </header>
+    <p class="muted">Usa il profilo WireGuard creato dallo script del tuo server (file <b>.conf</b>), oppure quello del lavoro o dell'università.</p>
+    <label class="drop" id="drop">Trascina qui il file .conf oppure clicca per sceglierlo<input type="file" id="file" accept=".conf,text/plain" hidden></label>
+    <textarea id="code" rows="8" placeholder="…oppure incolla qui il testo del profilo: [Interface] …" spellcheck="false"></textarea>
+    <div id="add-msg" class="msg"></div>
+    <button class="btn wide" id="add-go">Aggiungi</button>
+  </main>
+
+  <script src="app.js"></script>
+</body>
+</html>

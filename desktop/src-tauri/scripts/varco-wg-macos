@@ -1,0 +1,30 @@
+#!/bin/bash
+# Varco — aiutante di sistema per macOS (gira come root, invocato da Varco con sudo).
+# Uso: varco-wg up < profilo.conf   |   varco-wg down   |   varco-wg status
+# Il profilo arriva solo da standard input; le righe che eseguono comandi vengono rimosse.
+set -euo pipefail
+export PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
+IF=varco
+CONF=/etc/wireguard/$IF.conf
+NAMEFILE=/var/run/wireguard/$IF.name
+
+case "${1:-}" in
+  up)
+    tmp=$(mktemp); trap 'rm -f "$tmp"' EXIT
+    head -c 65536 | tr -d '\r' | grep -viE '^[[:space:]]*(preup|postup|predown|postdown|saveconfig|table|fwmark)[[:space:]]*=' >"$tmp" || true
+    if ! { grep -qi '^\[interface\]' "$tmp" && grep -qi '^\[peer\]' "$tmp"; }; then echo "Profilo non valido" >&2; exit 2; fi
+    install -d -m 0700 /etc/wireguard
+    install -m 0600 "$tmp" "$CONF"
+    [ -f "$NAMEFILE" ] && wg-quick down "$CONF" >/dev/null 2>&1 || true
+    wg-quick up "$CONF" 2>&1 | grep -vE '^\[#\]' >&2 || true
+    [ -f "$NAMEFILE" ] || { echo "WireGuard non è partito" >&2; exit 3; }
+    ;;
+  down)
+    [ -f "$NAMEFILE" ] && wg-quick down "$CONF" >/dev/null 2>&1 || true
+    ;;
+  status)
+    [ -f "$NAMEFILE" ] && echo up || echo down
+    ;;
+  *)
+    echo "uso: varco-wg up|down|status" >&2; exit 1 ;;
+esac

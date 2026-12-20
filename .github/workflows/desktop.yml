@@ -1,0 +1,164 @@
+name: App desktop
+
+on:
+  push:
+    branches: [main]
+    paths: ["desktop/**", ".github/workflows/desktop.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  # Prova reale su Linux: server WireGuard in un namespace di rete, Varco lo usa come utente normale.
+  linux-e2e:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Dipendenze
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev wireguard-tools xvfb >/dev/null
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: desktop/src-tauri }
+      - name: Test unitari
+        working-directory: desktop/src-tauri
+        run: cargo test --quiet
+      - name: Compila
+        working-directory: desktop/src-tauri
+        run: cargo build --release --quiet
+      - name: Installa l'aiutante come farebbe il pacchetto .deb
+        run: |
+          sudo install -D -m 0755 desktop/src-tauri/scripts/varco-wg-linux /usr/lib/varco/varco-wg
+          sudo sh desktop/src-tauri/scripts/deb-postinst
+          sudo cat /etc/sudoers.d/varco
+      - name: Prova completa (connessione, DNS, pausa, server spento)
+        run: bash desktop/tests/linux-e2e.sh desktop/src-tauri/target/release/varco
+      - name: L'interfaccia grafica si avvia
+        run: |
+          export VARCO_DATA=$(mktemp -d)
+          xvfb-run -a desktop/src-tauri/target/release/varco > /tmp/gui.log 2>&1 &
+          sleep 12
+          pgrep -f "target/release/varco" >/dev/null && echo "OK   finestra avviata" || { cat /tmp/gui.log; exit 1; }
+
+  # Verifica su Windows che Varco sappia accendere e spegnere il servizio tunnel di WireGuard.
+  windows-engine:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Installa WireGuard per Windows
+        run: choco install wireguard -y --no-progress
+      - name: Accendi e spegni un tunnel come fa Varco
+        shell: pwsh
+        run: |
+          $wg = "$env:ProgramFiles\WireGuard\wireguard.exe"
+          $key = & "$env:ProgramFiles\WireGuard\wg.exe" genkey
+          $dir = "$env:ProgramData\Varco"; New-Item -ItemType Directory -Force $dir | Out-Null
+          # AllowedIPs limitato: il test non deve togliere internet alla macchina
+          @"
+          [Interface]
+          PrivateKey = $key
+          Address = 10.99.0.2/32
+          DNS = 94.140.14.14
+
+          [Peer]
+          PublicKey = EiMPYxY3u2ojtn1sxgo7loq+JGMcwnSLfDGMgpO3DwE=
+          Endpoint = 192.0.2.1:51820
+          AllowedIPs = 10.99.0.0/24
+          "@ -replace '(?m)^\s+','' | Set-Content -Encoding ascii "$dir\varco.conf"
+          & $wg /installtunnelservice "$dir\varco.conf"
+          Start-Sleep 8
+          $s = sc.exe query 'WireGuardTunnel$varco'
+          $s
+          if (-not ($s -match 'RUNNING')) { throw "servizio non avviato" }
+          & $wg /uninstalltunnelservice varco
+          Start-Sleep 5
+          sc.exe query 'WireGuardTunnel$varco'
+          if ($LASTEXITCODE -eq 0) { throw "servizio non rimosso" }
+          "OK   Windows: tunnel acceso e spento"
+          $global:LASTEXITCODE = 0
+
+  # Verifica su macOS dell'aiutante (wg-quick di Homebrew).
+  macos-engine:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Installa wireguard-tools
+        run: brew install wireguard-tools
+      - name: Accendi e spegni un tunnel come fa Varco
+        run: |
+          sudo install -m 0755 desktop/src-tauri/scripts/varco-wg-macos /tmp/varco-wg
+          KEY=$(wg genkey)
+          printf '[Interface]\nPrivateKey = %s\nAddress = 10.99.0.2/32\nPostUp = touch /tmp/hook\n\n[Peer]\nPublicKey = EiMPYxY3u2ojtn1sxgo7loq+JGMcwnSLfDGMgpO3DwE=\nEndpoint = 192.0.2.1:51820\nAllowedIPs = 10.99.0.0/24\n' "$KEY" | sudo /tmp/varco-wg up
+          test "$(sudo /tmp/varco-wg status)" = up && echo "OK   macOS: tunnel acceso"
+          test ! -e /tmp/hook && echo "OK   macOS: PostUp ignorato"
+          sudo /tmp/varco-wg down
+          test "$(sudo /tmp/varco-wg status)" = down && echo "OK   macOS: tunnel spento"
+
+  bundle:
+    needs: [linux-e2e, windows-engine, macos-engine]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            args: ""
+          - os: windows-latest
+            args: ""
+          - os: macos-latest
+            args: "--target universal-apple-darwin"
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: "22" }
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.os == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: desktop/src-tauri }
+      - name: Dipendenze Linux
+        if: startsWith(matrix.os, 'ubuntu')
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev rpm >/dev/null
+      - name: Crea gli installatori
+        working-directory: desktop
+        shell: bash
+        run: |
+          npm ci --silent || npm install --silent
+          npx tauri build ${{ matrix.args }}
+      - name: Raccogli
+        shell: bash
+        run: |
+          mkdir -p out
+          find desktop/src-tauri/target -path '*/bundle/*' \( -name '*.deb' -o -name '*.rpm' -o -name '*-setup.exe' -o -name '*.dmg' \) -exec cp {} out/ \;
+          ls -la out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: varco-desktop-${{ matrix.os }}
+          path: out/*
+
+  release:
+    needs: bundle
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { path: out, merge-multiple: true }
+      - name: Togli i file precedenti dalla release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view desktop-latest -R "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' 2>/dev/null \
+            | while read -r a; do gh release delete-asset desktop-latest "$a" -R "$GITHUB_REPOSITORY" -y; done || true
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: desktop-latest
+          name: Varco desktop (ultima versione)
+          prerelease: true
+          make_latest: false
+          files: out/*
+          body: |
+            Installatori compilati e provati automaticamente (commit ${{ github.sha }}).
+            - Windows: Varco_*_x64-setup.exe (richiede WireGuard per Windows, gratuito: l'app ti guida)
+            - macOS: Varco_*_universal.dmg (richiede `brew install wireguard-tools`)
+            - Linux: .deb (Ubuntu/Debian) o .rpm (Fedora)

@@ -1,0 +1,10 @@
+#!/bin/sh
+# Varco: permette agli amministratori del computer di accendere e spegnere la VPN senza password.
+set -e
+if [ -f /usr/lib/varco/varco-wg ]; then
+  chown root:root /usr/lib/varco/varco-wg && chmod 0755 /usr/lib/varco/varco-wg
+  printf '%s\n' '%sudo ALL=(root) NOPASSWD: /usr/lib/varco/varco-wg' '%wheel ALL=(root) NOPASSWD: /usr/lib/varco/varco-wg' '%admin ALL=(root) NOPASSWD: /usr/lib/varco/varco-wg' > /etc/sudoers.d/varco.tmp
+  chmod 0440 /etc/sudoers.d/varco.tmp
+  if visudo -cf /etc/sudoers.d/varco.tmp >/dev/null 2>&1; then mv /etc/sudoers.d/varco.tmp /etc/sudoers.d/varco; else rm -f /etc/sudoers.d/varco.tmp; fi
+fi
+exit 0

@@ -1,0 +1,42 @@
+#!/bin/bash
+# Varco — aiutante di sistema (gira come root, invocato da Varco con sudo).
+# Uso: varco-wg up < profilo.conf   |   varco-wg down   |   varco-wg status
+# Per sicurezza il profilo arriva solo da standard input e vengono rimosse tutte
+# le righe che potrebbero eseguire comandi (PostUp, PreUp, ...).
+set -euo pipefail
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+IF=varco
+CONF=/etc/wireguard/$IF.conf
+
+# Ubuntu senza "resolvconf": uso resolvectl, che sa fare la stessa cosa.
+if ! command -v resolvconf >/dev/null 2>&1 && command -v resolvectl >/dev/null 2>&1; then
+  shim=/run/varco-shim; mkdir -p "$shim"; ln -sf "$(command -v resolvectl)" "$shim/resolvconf"
+  export PATH="$shim:$PATH"
+fi
+
+case "${1:-}" in
+  up)
+    tmp=$(mktemp); trap 'rm -f "$tmp"' EXIT
+    head -c 65536 | tr -d '\r' | grep -viE '^[[:space:]]*(preup|postup|predown|postdown|saveconfig|table|fwmark)[[:space:]]*=' >"$tmp" || true
+    if ! { grep -qi '^\[interface\]' "$tmp" && grep -qi '^\[peer\]' "$tmp"; }; then echo "Profilo non valido" >&2; exit 2; fi
+    install -d -m 0700 /etc/wireguard
+    install -m 0600 "$tmp" "$CONF"
+    if [ -e /sys/class/net/$IF ]; then wg-quick down $IF >/dev/null 2>&1 || ip link del $IF 2>/dev/null || true; fi
+    wg-quick up $IF 2>&1 | grep -vE '^\[#\]' >&2 || true
+    [ -e /sys/class/net/$IF ] || { echo "WireGuard non è partito" >&2; exit 3; }
+    # Con systemd-resolved tutte le richieste DNS devono passare dal tunnel (niente "DNS leak").
+    if command -v resolvectl >/dev/null 2>&1 && resolvectl status >/dev/null 2>&1; then
+      resolvectl domain $IF '~.' 2>/dev/null || true
+      resolvectl default-route $IF yes 2>/dev/null || true
+      resolvectl flush-caches 2>/dev/null || true
+    fi
+    ;;
+  down)
+    if [ -e /sys/class/net/$IF ]; then wg-quick down $IF >/dev/null 2>&1 || ip link del $IF; fi
+    ;;
+  status)
+    [ -e /sys/class/net/$IF ] && echo up || echo down
+    ;;
+  *)
+    echo "uso: varco-wg up|down|status" >&2; exit 1 ;;
+esac
