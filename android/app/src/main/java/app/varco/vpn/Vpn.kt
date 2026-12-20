@@ -56,13 +56,26 @@ object Vpn {
     private val tunnel = object : Tunnel {
         override fun getName() = "varco"
         override fun onStateChange(newState: Tunnel.State) {
-            // Il sistema ha spento la VPN (es. un'altra VPN attivata): lo rispecchio.
-            if (newState == Tunnel.State.DOWN && _state.value.status == Status.ON) {
-                store.wantConnected = false
-                _state.update { it.copy(status = Status.OFF) }
-                refreshIp()
-                updateTile()
-            }
+            if (newState == Tunnel.State.DOWN && _state.value.status == Status.ON) scope.launch { onUnexpectedDown() }
+        }
+    }
+
+    /**
+     * Il tunnel è caduto senza che l'utente lo chiedesse. Due casi:
+     * - un'altra app VPN ha preso il controllo (permesso revocato): rispetto la scelta e mi spengo;
+     * - riavvio interno del servizio VPN (es. cambio impostazioni): mi riconnetto da solo.
+     */
+    private suspend fun onUnexpectedDown() {
+        delay(700)
+        if (_state.value.status != Status.ON) return
+        if (runCatching { backend.getState(tunnel) }.getOrNull() == Tunnel.State.UP) return
+        if (VpnService.prepare(app) != null || !store.wantConnected) {
+            store.wantConnected = false
+            _state.update { it.copy(status = Status.OFF, ip = null) }
+            updateTile()
+            refreshIp()
+        } else {
+            connect()
         }
     }
 
@@ -129,8 +142,7 @@ object Vpn {
         _state.update { it.copy(status = Status.CONNECTING, error = null, server = server, pausedUntil = 0, ip = null) }
         try {
             val cfg = buildConfig(server)
-            backend.setState(tunnel, Tunnel.State.DOWN, null)
-            backend.setState(tunnel, Tunnel.State.UP, cfg)
+            backend.setState(tunnel, Tunnel.State.UP, cfg) // se era già su, la libreria lo riconfigura
             _state.update { it.copy(status = Status.ON) }
             updateTile()
             verify()
