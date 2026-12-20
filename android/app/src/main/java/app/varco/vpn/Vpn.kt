@@ -125,7 +125,8 @@ object Vpn {
         if (VpnService.prepare(app) != null) return@withLock "Serve il permesso VPN: apri Varco e tocca Connetti".also { setError(it) }
         store.wantConnected = true
         store.pausedUntil = 0
-        _state.update { it.copy(status = Status.CONNECTING, error = null, server = server, pausedUntil = 0) }
+        ipJob?.cancel()
+        _state.update { it.copy(status = Status.CONNECTING, error = null, server = server, pausedUntil = 0, ip = null) }
         try {
             val cfg = buildConfig(server)
             backend.setState(tunnel, Tunnel.State.DOWN, null)
@@ -147,7 +148,7 @@ object Vpn {
         store.wantConnected = false
         store.pausedUntil = 0
         runCatching { backend.setState(tunnel, Tunnel.State.DOWN, null) }
-        _state.update { it.copy(status = Status.OFF, error = null, pausedUntil = 0) }
+        _state.update { it.copy(status = Status.OFF, error = null, pausedUntil = 0, ip = null) }
         PauseService.stop(app)
         updateTile()
         refreshIp()
@@ -159,7 +160,7 @@ object Vpn {
         store.pausedUntil = until
         store.wantConnected = true
         runCatching { backend.setState(tunnel, Tunnel.State.DOWN, null) }
-        _state.update { it.copy(status = Status.PAUSED, pausedUntil = until, error = null) }
+        _state.update { it.copy(status = Status.PAUSED, pausedUntil = until, error = null, ip = null) }
         PauseService.start(app, until)
         updateTile()
         refreshIp()

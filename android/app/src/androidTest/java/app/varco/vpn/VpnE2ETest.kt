@@ -65,7 +65,7 @@ class VpnE2ETest {
         // 2) Connessione: tunnel attivo e internet raggiungibile attraverso il server
         assertNull(Vpn.connect())
         waitFor("connessione verificata", 45) { Vpn.state.value.status == Status.ON && Vpn.state.value.ip != null }
-        assertTrue("rete VPN attiva", vpnActive())
+        waitFor("rete VPN attiva", 15) { vpnActive() }
         log("connesso, ip visto dai siti: ${Vpn.state.value.ip}")
 
         // 3) Blocco pubblicità via DNS
@@ -99,7 +99,7 @@ class VpnE2ETest {
         waitFor("tunnel spento in pausa", 10) { !vpnActive() }
         log("in pausa")
         waitFor("ripresa automatica dopo la pausa", 120) { Vpn.state.value.status == Status.ON && Vpn.state.value.ip != null }
-        assertTrue(vpnActive())
+        waitFor("rete VPN attiva dopo la pausa", 15) { vpnActive() }
         assertEquals(0L, Vpn.store.pausedUntil)
         log("ripresa automatica ok")
 
