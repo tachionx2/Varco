@@ -124,12 +124,15 @@ fun HomeScreen(
 
         Card(onClick = onServers) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(st.server?.let { flagOf(it.country) } ?: "＋", fontSize = 26.sp)
+                Text(st.server?.flag ?: "＋", fontSize = 26.sp)
                 Spacer(Modifier.width(14.dp))
                 Column(Modifier.weight(1f)) {
                     Text(st.server?.name ?: "Aggiungi il tuo primo server", fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(
-                        st.server?.let { listOf(it.city, countryName(it.country)).filter { x -> x.isNotBlank() }.joinToString(" · ") }
+                        st.server?.let {
+                            if (it.tor) listOf("Tor sopra la VPN", it.city).filter { x -> x.isNotBlank() }.joinToString(" · ")
+                            else listOf(it.city, countryName(it.country)).filter { x -> x.isNotBlank() }.joinToString(" · ")
+                        }
                             ?: "Inquadra il QR del tuo server",
                         color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp, maxLines = 1,
                     )
@@ -282,11 +285,11 @@ fun ServersScreen(
                 OutlinedButton(onClick = { pasteDialog = true }, modifier = Modifier.fillMaxWidth()) { Text("Incolla il testo del profilo") }
             }
         } else {
-            val groups = st.servers.groupBy { it.country }.toSortedMap(compareBy { countryName(it) })
+            val groups = st.servers.groupBy { it.groupKey }.toSortedMap(compareBy<String> { it != "~TOR" }.thenBy { groupName(it) })
             LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 groups.forEach { (cc, list) ->
                     item(key = "g$cc") {
-                        Text("${flagOf(cc)}  ${countryName(cc)}", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        Text("${if (cc == "~TOR") "🧅" else flagOf(cc)}  ${groupName(cc)}", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(top = 10.dp, bottom = 2.dp))
                     }
                     items(list, key = { it.id }) { s ->

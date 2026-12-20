@@ -15,15 +15,21 @@ data class Server(
     val country: String, // codice ISO a 2 lettere, "" se sconosciuto
     val city: String,
     val config: String,  // testo del profilo WireGuard
+    val tor: Boolean = false, // profilo "Tor sopra la VPN" creato da install.sh
 ) {
     val endpointHost: String?
         get() = Regex("""(?im)^\s*Endpoint\s*=\s*\[?([^\]\s]+?)\]?:\d+\s*$""").find(config)?.groupValues?.get(1)
 
-    fun toJson() = JSONObject().put("id", id).put("name", name).put("country", country).put("city", city).put("config", config)
+    fun toJson() = JSONObject().put("id", id).put("name", name).put("country", country).put("city", city).put("config", config).put("tor", tor)
+
+    /** Gruppo nell'elenco: i profili Tor stanno insieme, gli altri per paese. */
+    val groupKey: String get() = if (tor) "~TOR" else country
+    val flag: String get() = if (tor) "🧅" else flagOf(country)
 
     companion object {
         fun fromJson(o: JSONObject) = Server(
             o.getString("id"), o.optString("name"), o.optString("country"), o.optString("city"), o.getString("config"),
+            o.optBoolean("tor", false),
         )
 
         /**
@@ -44,15 +50,17 @@ data class Server(
             var name = fallbackName
             var country = ""
             var city = ""
+            var tor = false
             Regex("""(?m)^#\s*Varco:\s*(\{.*\})\s*$""").find(clean)?.let { m ->
                 runCatching {
                     val o = JSONObject(m.groupValues[1])
                     name = o.optString("n").ifBlank { name }
                     country = o.optString("c").uppercase(Locale.ROOT).takeIf { it.matches(Regex("[A-Z]{2}")) } ?: ""
                     city = o.optString("ci")
+                    tor = o.optBoolean("tor", false)
                 }
             }
-            return Server(UUID.randomUUID().toString(), name.take(60), country, city.take(60), clean)
+            return Server(UUID.randomUUID().toString(), name.take(60), country, city.take(60), clean, tor)
         }
     }
 }
@@ -61,6 +69,8 @@ fun flagOf(cc: String): String {
     if (!cc.matches(Regex("[A-Z]{2}"))) return "🌐"
     return String(Character.toChars(0x1F1E6 + cc[0].code - 'A'.code)) + String(Character.toChars(0x1F1E6 + cc[1].code - 'A'.code))
 }
+
+fun groupName(key: String): String = if (key == "~TOR") "Tor (anonimato)" else countryName(key)
 
 fun countryName(cc: String): String =
     if (cc.matches(Regex("[A-Z]{2}"))) Locale("", cc).getDisplayCountry(Locale.ITALIAN).ifBlank { cc } else "Altro"

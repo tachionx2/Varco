@@ -16,7 +16,7 @@ use std::time::Duration;
 pub enum Status { Off, Connecting, On, Paused, Error }
 
 #[derive(Clone, Serialize)]
-pub struct ServerView { id: String, name: String, country: String, city: String, host: String }
+pub struct ServerView { id: String, name: String, country: String, city: String, host: String, tor: bool }
 
 #[derive(Clone, Serialize)]
 pub struct UiState {
@@ -85,6 +85,7 @@ impl Ctrl {
             servers: i.settings.servers.iter().map(|s| ServerView {
                 id: s.id.clone(), name: s.name.clone(), country: s.country.clone(), city: s.city.clone(),
                 host: crate::core::endpoint_host(&s.config).unwrap_or_default(),
+                tor: s.tor,
             }).collect(),
             selected: i.settings.selected_server().map(|s| s.id.clone()),
             adblock: i.settings.adblock,

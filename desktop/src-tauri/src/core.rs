@@ -15,6 +15,9 @@ pub struct Server {
     pub country: String,
     pub city: String,
     pub config: String,
+    /// Profilo "Tor sopra la VPN" creato da install.sh
+    #[serde(default)]
+    pub tor: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -100,7 +103,7 @@ pub fn parse_server(text: &str, fallback_name: &str) -> Result<Server, String> {
             return Err(format!("Profilo WireGuard incompleto: manca \"{}\".", k));
         }
     }
-    let (mut name, mut country, mut city) = (fallback_name.to_string(), String::new(), String::new());
+    let (mut name, mut country, mut city, mut tor) = (fallback_name.to_string(), String::new(), String::new(), false);
     for l in clean.lines() {
         if let Some(rest) = l.trim().strip_prefix("#").map(str::trim).and_then(|r| r.strip_prefix("Varco:")) {
             if let Ok(v) = serde_json::from_str::<serde_json::Value>(rest.trim()) {
@@ -110,10 +113,11 @@ pub fn parse_server(text: &str, fallback_name: &str) -> Result<Server, String> {
                     if c.len() == 2 && c.chars().all(|x| x.is_ascii_uppercase()) { country = c; }
                 }
                 if let Some(c) = v["ci"].as_str() { city = c.trim().to_string(); }
+                tor = v["tor"].as_bool().unwrap_or(false);
             }
         }
     }
-    Ok(Server { id: new_id(), name: name.chars().take(60).collect(), country, city: city.chars().take(60).collect(), config: clean })
+    Ok(Server { id: new_id(), name: name.chars().take(60).collect(), country, city: city.chars().take(60).collect(), config: clean, tor })
 }
 
 fn key_of(line: &str) -> Option<String> {
@@ -204,6 +208,15 @@ mod tests {
         assert_eq!(st.upsert(vec![parse_server(CONF, "y").unwrap()]), 0);
         assert_eq!(st.servers.len(), 1);
         assert_eq!(st.selected.as_deref(), Some(a.id.as_str()));
+    }
+
+    #[test]
+    fn profilo_tor() {
+        let c = CONF.replace("{\"n\":\"Milano 1\",\"c\":\"it\",\"ci\":\"Milano\"}", "{\"n\":\"Milano · Tor\",\"c\":\"DE\",\"ci\":\"Uscita Tor: DE\",\"tor\":true}");
+        let s = parse_server(&c, "x").unwrap();
+        assert!(s.tor);
+        assert_eq!(s.country, "DE");
+        assert!(!parse_server(CONF, "x").unwrap().tor);
     }
 
     #[test]

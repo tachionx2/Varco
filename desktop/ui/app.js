@@ -49,9 +49,10 @@
     const srv = current();
     $("power").disabled = !srv || !!p;
     if (srv) {
-      $("loc-flag").textContent = flag(srv.country);
+      $("loc-flag").textContent = srv.tor ? "🧅" : flag(srv.country);
       $("loc-name").textContent = srv.name;
-      $("loc-sub").textContent = [srv.city, countryName(srv.country)].filter(Boolean).join(" · ");
+      $("loc-sub").textContent = srv.tor ? ["Tor sopra la VPN", srv.city].filter(Boolean).join(" · ")
+        : [srv.city, countryName(srv.country)].filter(Boolean).join(" · ");
     } else {
       $("loc-flag").textContent = "＋";
       $("loc-name").textContent = "Aggiungi il tuo primo server";
@@ -96,15 +97,16 @@
     }
     const groups = new Map();
     for (const s of S.servers) {
-      const label = countryName(s.country);
+      const label = s.tor ? "Tor (anonimato)" : countryName(s.country);
       if (q && !`${s.name} ${s.city} ${label} ${s.country}`.toLowerCase().includes(q)) continue;
-      const k = s.country || "ZZ";
+      const k = s.tor ? "~TOR" : (s.country || "ZZ");
       if (!groups.has(k)) groups.set(k, { label, items: [] });
       groups.get(k).items.push(s);
     }
-    for (const k of [...groups.keys()].sort((a, b) => groups.get(a).label.localeCompare(groups.get(b).label, "it"))) {
+    const order = (k) => (k === "~TOR" ? "0" : "1") + groups.get(k).label;
+    for (const k of [...groups.keys()].sort((a, b) => order(a).localeCompare(order(b), "it"))) {
       const g = groups.get(k);
-      const h = document.createElement("div"); h.className = "group"; h.textContent = `${flag(k)}  ${g.label}`;
+      const h = document.createElement("div"); h.className = "group"; h.textContent = `${k === "~TOR" ? "🧅" : flag(k)}  ${g.label}`;
       box.appendChild(h);
       for (const s of g.items) {
         const b = document.createElement("div");
