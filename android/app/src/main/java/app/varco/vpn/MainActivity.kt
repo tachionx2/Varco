@@ -13,6 +13,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
@@ -191,5 +192,13 @@ fun VarcoTheme(content: @Composable () -> Unit) {
         surfaceVariant = Color(0xFFEFF1F4), onBackground = Color(0xFF15181D), onSurface = Color(0xFF15181D),
         onSurfaceVariant = Color(0xFF6B7280), outline = Color(0xFFE5E7EB),
     )
-    MaterialTheme(colorScheme = scheme, content = content)
+    // Surface imposta il colore del testo giusto (chiaro su scuro e viceversa) per tutta l'app.
+    MaterialTheme(colorScheme = scheme) {
+        androidx.compose.material3.Surface(
+            modifier = androidx.compose.ui.Modifier.fillMaxSize(),
+            color = scheme.background,
+            contentColor = scheme.onBackground,
+            content = content,
+        )
+    }
 }

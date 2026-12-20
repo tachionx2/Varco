@@ -89,6 +89,14 @@ jobs:
             adb shell am instrument -w -e wgConf "$WGCONF" -e class app.varco.vpn.VpnE2ETest app.varco.vpn.test/androidx.test.runner.AndroidJUnitRunner | tee /tmp/e2e.txt
             adb logcat -d | grep -E "VARCO-E2E|AndroidRuntime|FATAL" > /tmp/logcat.txt || true
             grep -q "^OK (" /tmp/e2e.txt
+            adb shell cmd uimode night yes; adb shell am force-stop app.varco.vpn; adb shell am start -W -n app.varco.vpn/.MainActivity; sleep 5; adb exec-out screencap -p > /tmp/screen-scuro.png
+            adb shell cmd uimode night no; adb shell am force-stop app.varco.vpn; adb shell am start -W -n app.varco.vpn/.MainActivity; sleep 5; adb exec-out screencap -p > /tmp/screen-chiaro.png
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: varco-android-screens
+          path: /tmp/screen-*.png
+          if-no-files-found: ignore
       - name: Traffico passato dal server WireGuard
         if: always()
         run: |
@@ -105,12 +113,15 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: varco-android
+      - uses: actions/download-artifact@v4
+        with:
+          name: varco-android-screens
       - name: Togli gli APK precedenti dalla release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release view android-latest -R "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' 2>/dev/null \
-            | grep '^varco-android-.*\.apk$' | while read -r a; do gh release delete-asset android-latest "$a" -R "$GITHUB_REPOSITORY" -y; done || true
+            | grep -E '^(varco-android-.*\.apk|screen-.*\.png)$' | while read -r a; do gh release delete-asset android-latest "$a" -R "$GITHUB_REPOSITORY" -y; done || true
       - name: Pubblica nella release "android-latest"
         uses: softprops/action-gh-release@v2
         with:
@@ -118,7 +129,9 @@ jobs:
           name: Varco Android (ultima versione)
           prerelease: true
           make_latest: false
-          files: varco-android-*.apk
+          files: |
+            varco-android-*.apk
+            screen-*.png
           body: |
             APK compilato e provato su emulatore Android 14 con un server WireGuard reale (commit ${{ github.sha }}).
             Installazione: scarica l'APK sul telefono, aprilo e consenti "Installa app sconosciute".
