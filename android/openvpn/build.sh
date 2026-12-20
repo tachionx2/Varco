@@ -28,21 +28,22 @@ for ABI in arm64-v8a armeabi-v7a x86_64; do
   tar xzf ovpn.tar.gz -C ovpn --strip-components=1
 
   cmake -S mbed -B mbed/build -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" \
-    -DANDROID_ABI=$ABI -DANDROID_PLATFORM=$API -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$PREFIX" \
+    -DANDROID_ABI=$ABI -DANDROID_PLATFORM=$API -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DCMAKE_INSTALL_PREFIX="$PREFIX" \
     -DENABLE_TESTING=OFF -DENABLE_PROGRAMS=OFF -DUSE_SHARED_MBEDTLS_LIBRARY=OFF -DUSE_STATIC_MBEDTLS_LIBRARY=ON >/dev/null
   cmake --build mbed/build -j"$(nproc)" --target install >/dev/null
 
   (
     cd ovpn
     export CC="$TC/bin/${CCP}${API}-clang" AR="$TC/bin/llvm-ar" RANLIB="$TC/bin/llvm-ranlib" STRIP="$TC/bin/llvm-strip"
-    export CFLAGS="-O2 -fPIE" LDFLAGS="-pie"
+    # TARGET_ANDROID: interfaccia di rete e protezione dei socket gestite dall'app (VpnService)
+    export CFLAGS="-O2 -fPIE -DTARGET_ANDROID" LDFLAGS="-pie"
     ./configure --host="$HOST" --with-crypto-library=mbedtls \
       MBEDTLS_CFLAGS="-I$PREFIX/include" MBEDTLS_LIBS="-L$PREFIX/lib -lmbedtls -lmbedx509 -lmbedcrypto" \
       --disable-lzo --disable-lz4 --disable-plugins --disable-plugin-auth-pam --disable-plugin-down-root \
       --disable-dco --disable-unit-tests --disable-debug --disable-pkcs11 --disable-systemd --disable-selinux \
       --disable-iproute2 >/dev/null
-    grep -q 'define TARGET_ANDROID 1' config.h || { echo "TARGET_ANDROID non attivo" >&2; exit 1; }
     make -j"$(nproc)" >/dev/null
+    grep -q "OPENTUN" src/openvpn/openvpn || { echo "supporto Android (OPENTUN) mancante" >&2; exit 1; }
     "$STRIP" src/openvpn/openvpn
   )
   mkdir -p "$OUT/$ABI"
