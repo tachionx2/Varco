@@ -139,17 +139,18 @@ object Vpn {
     // ---------- OpenVPN ----------
     @Volatile private var ovpn: OpenVpnSession? = null
 
+    // Il servizio OpenVPN resta vivo (inattivo) tra una connessione e l'altra: fermarlo mentre ne parte
+    // una nuova farebbe chiudere da Android anche la nuova interfaccia VPN.
     private fun stopOpenVpn() {
         val s = ovpn
         ovpn = null
         s?.stop()
-        if (s != null) OpenVpnService.stop(app)
     }
 
     /** Il sistema ha tolto la VPN a Varco (altra VPN attivata o spenta dalle impostazioni). */
     fun onOpenVpnRevoked() {
         scope.launch {
-            if (ovpn == null) return@launch
+            if (ovpn == null || _state.value.status == Status.CONNECTING) return@launch
             stopOpenVpn()
             store.wantConnected = false
             _state.update { it.copy(status = Status.OFF, ip = null) }
