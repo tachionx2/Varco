@@ -416,7 +416,7 @@ add_client() {
 }
 
 # ----------------------------------------------------------------------------- Tor
-tor_exit_cc() { [[ $TOR_EXIT =~ ^[A-Z]{2}$ ]] && echo "$TOR_EXIT" || true; }
+tor_exit_cc() { if [[ $TOR_EXIT =~ ^[A-Z]{2}$ ]]; then echo "$TOR_EXIT"; fi; }
 tor_exit_label() { local c; c=$(tor_exit_cc); echo "${c:-automatica}"; }
 tor_meta() { jq -cn --arg n "$NAME · Tor" --arg c "$(tor_exit_cc)" --arg ci "Uscita Tor: $(tor_exit_label)" '{n:$n,c:$c,ci:$ci,tor:true}'; }
 
@@ -555,7 +555,7 @@ uninstall() {
   rm -f "$WG_DIR/$WG_IF.conf" "$WG_DIR/$WGT_IF.conf" "$WG_DIR/peers.conf" "$WG_DIR/peers-tor.conf" "$WG_DIR/server.key" "$WG_DIR/server.pub"
   if [[ -f /etc/tor/torrc ]]; then
     awk '/^## >>> Varco/{skip=1} !skip{print} /^## <<< Varco/{skip=0}' /etc/tor/torrc >/etc/tor/torrc.new && mv /etc/tor/torrc.new /etc/tor/torrc
-    has_systemd && systemctl restart tor 2>/dev/null || true
+    if has_systemd; then systemctl restart tor 2>/dev/null || true; fi
   fi
   rm -rf "$WG_DIR/clients"
   ok "Fatto. I pacchetti (squid, wireguard, tor, certbot) restano installati."
