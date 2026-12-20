@@ -31,7 +31,8 @@ sudo iptables -t nat -A POSTROUTING -s 10.200.0.0/24 -o "$IF" -j MASQUERADE
 sudo iptables -I FORWARD -s 10.200.0.0/24 -j ACCEPT; sudo iptables -I FORWARD -d 10.200.0.0/24 -j ACCEPT
 # Il "server" vive su questa stessa macchina: il suo traffico verso internet non deve rientrare nel tunnel
 # (su un VPS vero il server è un'altra macchina e questo problema non esiste).
-sudo ip rule add from 10.200.0.0/24 lookup main priority 5
+# Lo marco come fa WireGuard stesso (fwmark 51820), così le regole di wg-quick lo lasciano uscire normalmente.
+sudo iptables -t mangle -A PREROUTING -i vh -j MARK --set-mark 51820
 umask 077; K=$(mktemp -d)
 wg genkey | tee "$K/s" | wg pubkey > "$K/s.pub"; wg genkey | tee "$K/c" | wg pubkey > "$K/c.pub"
 sudo ip netns exec srv sh -c "ip link add wg0 type wireguard; ip addr add 10.77.0.1/24 dev wg0; wg set wg0 listen-port 51820 private-key $K/s peer $(cat "$K/c.pub") allowed-ips 10.77.0.2/32; ip link set wg0 up; sysctl -q -w net.ipv4.ip_forward=1; iptables -t nat -A POSTROUTING -s 10.77.0.0/24 -o vs -j MASQUERADE"
