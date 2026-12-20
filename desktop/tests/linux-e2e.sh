@@ -1,12 +1,13 @@
 #!/bin/bash
-# Prova reale su Linux: server WireGuard in un namespace di rete separato, Varco lo usa come un utente normale.
-# Uso (su una macchina di test con sudo senza password): bash desktop/tests/linux-e2e.sh target/release/varco
+# Prova reale su Linux: server WireGuard in un namespace di rete separato, Varco lo usa come utente normale
+# ("tester", che ha solo il permesso dato dal pacchetto: accendere e spegnere la VPN).
+# Da eseguire come root in un contenitore isolato (vedi .github/workflows/desktop.yml).
 set -euo pipefail
 REALBIN=$(realpath "$1")
-# ogni comando ha un tempo massimo: un blocco non deve mai fermare la prova
-v() { timeout 180 "$REALBIN" "$@"; }
+VARCO_DATA=$(mktemp -d); chown tester "$VARCO_DATA"
+# Varco gira come utente normale; ogni comando ha un tempo massimo: un blocco non deve mai fermare la prova
+v() { runuser -u tester -- env VARCO_DATA="$VARCO_DATA" timeout 180 "$REALBIN" "$@"; }
 BIN=v
-VARCO_DATA=$(mktemp -d); export VARCO_DATA
 ok() { echo "$(date +%T) OK   $*"; }
 fail() { echo "$(date +%T) FAIL $*"; sudo ip netns exec srv wg show || true; ip route; resolvectl status 2>/dev/null | head -30; sudo wg show || true; exit 1; }
 IF=$(ip -4 route show default | awk '{print $5; exit}')
@@ -40,6 +41,7 @@ Endpoint = 10.200.0.2:51820
 AllowedIPs = 0.0.0.0/0
 PersistentKeepalive = 25
 EOF
+chmod 644 "$K/client.conf"; chmod 755 "$K"
 ok "server di prova pronto"
 
 REAL=$(curl -s --max-time 8 https://www.cloudflare.com/cdn-cgi/trace | awk -F= '/^ip=/{print $2}')

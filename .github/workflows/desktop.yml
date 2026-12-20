@@ -29,17 +29,24 @@ jobs:
       - name: Compila
         working-directory: desktop/src-tauri
         run: cargo build --release --quiet
-      - name: Installa l'aiutante come farebbe il pacchetto .deb
+      - name: Prova completa in un contenitore isolato (connessione, DNS, pausa, server spento)
+        timeout-minutes: 20
         run: |
-          sudo install -D -m 0755 desktop/src-tauri/scripts/varco-wg-linux /usr/lib/varco/varco-wg
-          sudo sh desktop/src-tauri/scripts/deb-postinst
-          sudo cat /etc/sudoers.d/varco
-      - name: Prova completa (connessione, DNS, pausa, server spento)
-        timeout-minutes: 15
-        run: bash desktop/tests/linux-e2e.sh desktop/src-tauri/target/release/varco
+          sudo modprobe wireguard
+          docker run --rm --privileged -v "$PWD":/src -w /src ubuntu:24.04 bash -c '
+            set -e
+            export DEBIAN_FRONTEND=noninteractive
+            apt-get update -qq
+            apt-get install -y -qq wireguard-tools iproute2 iptables curl sudo ca-certificates \
+              libwebkit2gtk-4.1-0 libayatana-appindicator3-1 libxdo3 >/dev/null
+            useradd -m -G sudo tester
+            install -D -m 0755 desktop/src-tauri/scripts/varco-wg-linux /usr/lib/varco/varco-wg
+            sh desktop/src-tauri/scripts/deb-postinst
+            cat /etc/sudoers.d/varco
+            bash desktop/tests/linux-e2e.sh /src/desktop/src-tauri/target/release/varco'
       - name: L'interfaccia grafica si avvia
         run: |
-          export VARCO_DATA=$(mktemp -d)
+          VARCO_DATA=$(mktemp -d); export VARCO_DATA
           xvfb-run -a desktop/src-tauri/target/release/varco > /tmp/gui.log 2>&1 &
           sleep 12
           pgrep -f "target/release/varco" >/dev/null && echo "OK   finestra avviata" || { cat /tmp/gui.log; exit 1; }
