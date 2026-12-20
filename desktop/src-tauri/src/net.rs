@@ -22,8 +22,16 @@ fn json(a: &ureq::Agent, url: &str) -> Option<serde_json::Value> {
     a.get(url).call().ok()?.into_json().ok()
 }
 
-/// Prova tre servizi diversi: basta che ne risponda uno.
+/// Indirizzo visto dai siti, con un tempo massimo garantito (12 s): se la rete è bloccata
+/// (server spento) la risoluzione DNS può restare appesa a lungo e l'utente non deve aspettare.
 pub fn my_ip() -> Option<IpInfo> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || { let _ = tx.send(lookup()); });
+    rx.recv_timeout(Duration::from_secs(12)).ok().flatten()
+}
+
+/// Prova tre servizi diversi: basta che ne risponda uno.
+fn lookup() -> Option<IpInfo> {
     let a = agent();
     if let Some(v) = json(&a, "https://ipinfo.io/json") {
         if let Some(ip) = v["ip"].as_str() {
