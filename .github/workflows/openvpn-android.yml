@@ -1,0 +1,29 @@
+name: OpenVPN per Android
+
+on:
+  push:
+    branches: [main]
+    paths: ["android/openvpn/**", ".github/workflows/openvpn-android.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compila OpenVPN con l'NDK Android
+        run: |
+          echo "NDK: $ANDROID_NDK_LATEST_HOME"
+          ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME" bash android/openvpn/build.sh "$PWD/ovpn-out"
+          tar czf openvpn-android.tar.gz -C ovpn-out .
+          ls -la ovpn-out/*
+      - name: Pubblica (usato dalla compilazione dell'app)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view openvpn-android -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 || \
+            gh release create openvpn-android -R "$GITHUB_REPOSITORY" --prerelease --title "OpenVPN per Android (componente)" --notes "Eseguibili OpenVPN compilati da android/openvpn/build.sh"
+          gh release upload openvpn-android openvpn-android.tar.gz -R "$GITHUB_REPOSITORY" --clobber
