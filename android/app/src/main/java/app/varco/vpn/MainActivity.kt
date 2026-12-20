@@ -36,6 +36,7 @@ enum class Screen { HOME, SERVERS, SETTINGS, APPS }
 class MainActivity : ComponentActivity() {
     private var screen by mutableStateOf(Screen.HOME)
     private var message by mutableStateOf<String?>(null)
+    private var editRequest by mutableStateOf<String?>(null)
     private var pendingAfterPermission: (() -> Unit)? = null
 
     private val vpnPermission = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
@@ -78,8 +79,10 @@ class MainActivity : ComponentActivity() {
                         onSelect = { id -> withPermission { Vpn.select(id); if (st.status == Status.OFF) connectNow(); screen = Screen.HOME } },
                         onScan = ::startScan, onFile = { openFile.launch(arrayOf("*/*")) },
                         onPaste = { text -> importText(text, "Server ${Vpn.store.servers.size + 1}") },
-                        onRename = { id, name, cc -> Vpn.renameServer(id, name, cc) },
+                        onRename = { id, name, cc, user, pass -> Vpn.renameServer(id, name, cc, user, pass) },
                         onDelete = { Vpn.deleteServer(it) },
+                        onGate = { g -> withPermission { Vpn.useGate(g); screen = Screen.HOME } },
+                        editRequest = editRequest, onEditHandled = { editRequest = null },
                     )
                     Screen.SETTINGS -> SettingsScreen(
                         st = st, onBack = { screen = Screen.HOME }, onApps = { screen = Screen.APPS },
@@ -149,7 +152,7 @@ class MainActivity : ComponentActivity() {
             val text = withContext(Dispatchers.IO) {
                 runCatching { contentResolver.openInputStream(uri)?.use { it.readBytes().take(64_000).toByteArray().decodeToString() } }.getOrNull()
             }
-            val name = uri.lastPathSegment?.substringAfterLast('/')?.removeSuffix(".conf") ?: "Server"
+            val name = uri.lastPathSegment?.substringAfterLast('/')?.removeSuffix(".conf")?.removeSuffix(".ovpn") ?: "Server"
             if (text == null) message = "Non riesco a leggere il file" else importText(text, name)
         }
     }
@@ -158,8 +161,13 @@ class MainActivity : ComponentActivity() {
         try {
             val s = Server.parse(text, fallbackName)
             Vpn.addServers(listOf(s))
-            message = "Server \"${s.name}\" aggiunto"
             screen = Screen.SERVERS
+            if (s.needsAuth) {
+                message = "Server \"${s.name}\" aggiunto: inserisci nome utente e password"
+                editRequest = Vpn.store.servers.firstOrNull { it.config.trim() == s.config.trim() }?.id
+            } else {
+                message = "Server \"${s.name}\" aggiunto"
+            }
         } catch (e: IllegalArgumentException) {
             message = e.message
         }

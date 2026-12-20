@@ -44,6 +44,7 @@
                 <data android:scheme="file" />
                 <data android:mimeType="*/*" />
                 <data android:pathPattern=".*\\.conf" />
+                <data android:pathPattern=".*\\.ovpn" />
             </intent-filter>
         </activity>
 
@@ -57,6 +58,13 @@
                 <action android:name="android.net.VpnService" />
             </intent-filter>
         </service>
+
+        <!-- Servizio VPN per le connessioni OpenVPN (server gratuiti, lavoro, università).
+             Niente intent-filter: così "VPN sempre attiva" di Android usa quello di WireGuard. -->
+        <service
+            android:name=".OpenVpnService"
+            android:exported="false"
+            android:permission="android.permission.BIND_VPN_SERVICE" />
 
         <!-- Timer della pausa: riprende la VPN da solo -->
         <service

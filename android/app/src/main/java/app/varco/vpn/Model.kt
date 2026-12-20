@@ -16,11 +16,20 @@ data class Server(
     val city: String,
     val config: String,  // testo del profilo WireGuard
     val tor: Boolean = false, // profilo "Tor sopra la VPN" creato da install.sh
+    val kind: String = KIND_WG, // "wg" (WireGuard) o "ovpn" (OpenVPN)
+    val user: String = "",      // solo OpenVPN, facoltativi
+    val pass: String = "",
+    val source: String = "",    // "vpngate" per i server gratuiti
 ) {
-    val endpointHost: String?
-        get() = Regex("""(?im)^\s*Endpoint\s*=\s*\[?([^\]\s]+?)\]?:\d+\s*$""").find(config)?.groupValues?.get(1)
+    val isOpenVpn: Boolean get() = kind == KIND_OVPN
+    val needsAuth: Boolean get() = isOpenVpn && OvpnConfig.needsAuth(config)
 
-    fun toJson() = JSONObject().put("id", id).put("name", name).put("country", country).put("city", city).put("config", config).put("tor", tor)
+    val endpointHost: String?
+        get() = if (isOpenVpn) OvpnConfig.remoteHost(config)
+        else Regex("""(?im)^\s*Endpoint\s*=\s*\[?([^\]\s]+?)\]?:\d+\s*$""").find(config)?.groupValues?.get(1)
+
+    fun toJson() = JSONObject().put("id", id).put("name", name).put("country", country).put("city", city).put("config", config)
+        .put("tor", tor).put("kind", kind).put("user", user).put("pass", pass).put("source", source)
 
     /** Gruppo nell'elenco: i profili Tor stanno insieme, gli altri per paese. */
     val groupKey: String get() = if (tor) "~TOR" else country
@@ -29,8 +38,12 @@ data class Server(
     companion object {
         fun fromJson(o: JSONObject) = Server(
             o.getString("id"), o.optString("name"), o.optString("country"), o.optString("city"), o.getString("config"),
-            o.optBoolean("tor", false),
+            o.optBoolean("tor", false), o.optString("kind", KIND_WG).ifBlank { KIND_WG },
+            o.optString("user"), o.optString("pass"), o.optString("source"),
         )
+
+        const val KIND_WG = "wg"
+        const val KIND_OVPN = "ovpn"
 
         /**
          * Legge un profilo WireGuard (da QR, file o testo incollato).
@@ -39,8 +52,12 @@ data class Server(
          */
         fun parse(text: String, fallbackName: String): Server {
             val clean = text.replace("\r\n", "\n").trim()
+            if (OvpnConfig.isOpenVpn(clean)) {
+                if (clean.length > 64_000) throw IllegalArgumentException("Profilo OpenVPN troppo grande")
+                return Server(UUID.randomUUID().toString(), fallbackName.take(60), "", "", clean, kind = KIND_OVPN)
+            }
             if (!clean.contains("[Interface]", ignoreCase = true) || !clean.contains("[Peer]", ignoreCase = true)) {
-                throw IllegalArgumentException("Non è un profilo WireGuard valido (mancano [Interface] o [Peer]).")
+                throw IllegalArgumentException("Non è un profilo valido: serve un profilo WireGuard (.conf) o OpenVPN (.ovpn).")
             }
             try {
                 Config.parse(ByteArrayInputStream(clean.toByteArray()))
@@ -60,7 +77,7 @@ data class Server(
                     tor = o.optBoolean("tor", false)
                 }
             }
-            return Server(UUID.randomUUID().toString(), name.take(60), country, city.take(60), clean, tor)
+            return Server(UUID.randomUUID().toString(), name.take(60), country, city.take(60), clean, tor, KIND_WG)
         }
     }
 }

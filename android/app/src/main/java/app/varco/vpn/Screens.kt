@@ -250,11 +250,19 @@ private fun CustomPauseDialog(onDismiss: () -> Unit, onPause: (Int) -> Unit) {
 fun ServersScreen(
     st: VpnState, message: String?, onMessageShown: () -> Unit, onBack: () -> Unit,
     onSelect: (String) -> Unit, onScan: () -> Unit, onFile: () -> Unit, onPaste: (String) -> Unit,
-    onRename: (String, String, String) -> Unit, onDelete: (String) -> Unit,
+    onRename: (String, String, String, String?, String?) -> Unit, onDelete: (String) -> Unit,
+    onGate: (GateServer) -> Unit, editRequest: String?, onEditHandled: () -> Unit,
 ) {
     var addMenu by remember { mutableStateOf(false) }
     var pasteDialog by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf<Server?>(null) }
+    var tab by remember { mutableStateOf(0) }
+    LaunchedEffect(editRequest, st.servers) {
+        if (editRequest != null) {
+            st.servers.find { it.id == editRequest }?.let { editing = it; tab = 0 }
+            onEditHandled()
+        }
+    }
     var deleting by remember { mutableStateOf<Server?>(null) }
 
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).systemBarsPadding()) {
@@ -263,7 +271,7 @@ fun ServersScreen(
                 IconButton(onClick = { addMenu = true }) { Icon(Icons.Default.Add, "Aggiungi server") }
                 DropdownMenu(addMenu, { addMenu = false }) {
                     DropdownMenuItem(text = { Text("Inquadra QR") }, onClick = { addMenu = false; onScan() })
-                    DropdownMenuItem(text = { Text("Apri file .conf") }, onClick = { addMenu = false; onFile() })
+                    DropdownMenuItem(text = { Text("Apri file .conf / .ovpn") }, onClick = { addMenu = false; onFile() })
                     DropdownMenuItem(text = { Text("Incolla testo") }, onClick = { addMenu = false; pasteDialog = true })
                 }
             }
@@ -271,21 +279,29 @@ fun ServersScreen(
         message?.let {
             Box(Modifier.padding(horizontal = 16.dp)) { Notice(it, VarcoColors.Accent) { TextButton(onClick = onMessageShown) { Text("OK") } } }
         }
-        if (st.servers.isEmpty()) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Chip("I miei server", selected = tab == 0) { tab = 0 }
+            Chip("Gratuiti nel mondo", selected = tab == 1) { tab = 1 }
+        }
+        if (tab == 1) {
+            GateList(onGate)
+        } else if (st.servers.isEmpty()) {
             Column(Modifier.fillMaxWidth().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 Text("Nessun server ancora", fontWeight = FontWeight.Bold, fontSize = 18.sp)
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    "Installa il tuo server con lo script install.sh: alla fine mostra un QR. Inquadralo qui.",
+                    "Installa il tuo server con lo script install.sh: alla fine mostra un QR. Inquadralo qui. " +
+                        "Puoi anche aggiungere un profilo OpenVPN (.ovpn) del lavoro o dell'università, con nome utente e password.",
                     textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Spacer(Modifier.height(20.dp))
                 Button(onClick = onScan, modifier = Modifier.fillMaxWidth()) { Text("Inquadra il QR") }
-                OutlinedButton(onClick = onFile, modifier = Modifier.fillMaxWidth()) { Text("Apri un file .conf") }
+                OutlinedButton(onClick = onFile, modifier = Modifier.fillMaxWidth()) { Text("Apri un file .conf o .ovpn") }
+                OutlinedButton(onClick = { tab = 1 }, modifier = Modifier.fillMaxWidth()) { Text("Usa un server gratuito") }
                 OutlinedButton(onClick = { pasteDialog = true }, modifier = Modifier.fillMaxWidth()) { Text("Incolla il testo del profilo") }
             }
         } else {
-            val groups = st.servers.groupBy { it.groupKey }.toSortedMap(compareBy<String> { it != "~TOR" }.thenBy { groupName(it) })
+            val groups = st.servers.filter { it.source != Vpn.SOURCE_VPNGATE || it.id == st.server?.id }.groupBy { it.groupKey }.toSortedMap(compareBy<String> { it != "~TOR" }.thenBy { groupName(it) })
             LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 groups.forEach { (cc, list) ->
                     item(key = "g$cc") {
@@ -303,7 +319,11 @@ fun ServersScreen(
                             Row(Modifier.padding(start = 14.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Column(Modifier.weight(1f)) {
                                     Text(s.name, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    Text(s.city.ifBlank { s.endpointHost ?: "" }, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                                    Text(
+                                        listOf(s.city.ifBlank { s.endpointHost ?: "" }, if (s.isOpenVpn) "OpenVPN" else "WireGuard")
+                                            .filter { it.isNotBlank() }.joinToString(" · "),
+                                        fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1,
+                                    )
                                 }
                                 IconButton(onClick = { editing = s }) { Icon(Icons.Default.Edit, "Modifica", tint = MaterialTheme.colorScheme.onSurfaceVariant) }
                                 IconButton(onClick = { deleting = s }) { Icon(Icons.Default.Delete, "Elimina", tint = MaterialTheme.colorScheme.onSurfaceVariant) }
@@ -329,6 +349,8 @@ fun ServersScreen(
     editing?.let { s ->
         var name by remember(s.id) { mutableStateOf(s.name) }
         var cc by remember(s.id) { mutableStateOf(s.country) }
+        var user by remember(s.id) { mutableStateOf(s.user) }
+        var pass by remember(s.id) { mutableStateOf(s.pass) }
         AlertDialog(
             onDismissRequest = { editing = null },
             title = { Text("Modifica server") },
@@ -339,9 +361,17 @@ fun ServersScreen(
                     OutlinedTextField(cc, { v -> cc = v.uppercase().filter { it in 'A'..'Z' }.take(2) },
                         label = { Text("Paese (es. IT, DE, US)") }, singleLine = true,
                         supportingText = { Text("${flagOf(cc)} ${countryName(cc)}") })
+                    if (s.isOpenVpn) {
+                        Spacer(Modifier.height(4.dp))
+                        Text(if (s.needsAuth) "Questo server chiede nome utente e password" else "Nome utente e password (solo se il server li chiede)",
+                            fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        OutlinedTextField(user, { user = it.take(200) }, label = { Text("Nome utente") }, singleLine = true)
+                        OutlinedTextField(pass, { pass = it.take(200) }, label = { Text("Password") }, singleLine = true,
+                            visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation())
+                    }
                 }
             },
-            confirmButton = { TextButton(onClick = { onRename(s.id, name, cc); editing = null }) { Text("Salva") } },
+            confirmButton = { TextButton(onClick = { onRename(s.id, name, cc, if (s.isOpenVpn) user else null, if (s.isOpenVpn) pass else null); editing = null }) { Text("Salva") } },
             dismissButton = { TextButton(onClick = { editing = null }) { Text("Annulla") } },
         )
     }
@@ -353,6 +383,75 @@ fun ServersScreen(
             confirmButton = { TextButton(onClick = { onDelete(s.id); deleting = null }) { Text("Elimina", color = VarcoColors.Err) } },
             dismissButton = { TextButton(onClick = { deleting = null }) { Text("Annulla") } },
         )
+    }
+}
+
+// ======================================================================= SERVER GRATUITI
+@Composable
+private fun GateList(onPick: (GateServer) -> Unit) {
+    val ctx = LocalContext.current
+    var reload by remember { mutableStateOf(0) }
+    var filter by remember { mutableStateOf("") }
+    var expanded by remember { mutableStateOf(setOf<String>()) }
+    val data by produceState<Result<List<GateServer>>?>(null, reload) {
+        value = null
+        value = runCatching { VpnGate.list(ctx, force = reload > 0) }
+    }
+    Column(Modifier.fillMaxSize()) {
+        Box(Modifier.padding(horizontal = 16.dp)) {
+            Notice("Server gratuiti di volontari (rete VPN Gate, Università di Tsukuba). Cambiano il tuo indirizzo e il paese, " +
+                "ma chi li gestisce può vedere il traffico non cifrato e la rete conserva i registri delle connessioni: " +
+                "per la privacy usa il tuo server o Tor.", VarcoColors.Pause) {}
+        }
+        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            OutlinedTextField(filter, { filter = it }, placeholder = { Text("Cerca paese") }, singleLine = true, modifier = Modifier.weight(1f))
+            TextButton(onClick = { reload++ }) { Text("Aggiorna") }
+        }
+        val r = data
+        when {
+            r == null -> Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+            r.isFailure -> Text(r.exceptionOrNull()?.message ?: "Errore", color = VarcoColors.Err, modifier = Modifier.padding(16.dp))
+            else -> {
+                val all = r.getOrDefault(emptyList())
+                val groups = all.groupBy { it.country }
+                    .filter { (cc, _) -> filter.isBlank() || countryName(cc).contains(filter, true) || cc.contains(filter, true) }
+                    .toSortedMap(compareBy { countryName(it) })
+                LazyColumn(contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    item { Text("${all.size} server in ${groups.size} paesi", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                    groups.forEach { (cc, list) ->
+                        val open = cc in expanded
+                        item(key = "h$cc") {
+                            Row(
+                                Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+                                    .clickable { expanded = if (open) expanded - cc else expanded + cc }.padding(vertical = 10.dp, horizontal = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(flagOf(cc), fontSize = 22.sp)
+                                Spacer(Modifier.width(12.dp))
+                                Text(countryName(cc), fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                                Text("${list.size} server  ${if (open) "▾" else "▸"}", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                        if (open) items(list, key = { "g" + it.ip + it.host }) { g ->
+                            Surface(
+                                shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.surface,
+                                modifier = Modifier.fillMaxWidth().border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(12.dp))
+                                    .clickable { onPick(g) },
+                            ) {
+                                Row(Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text(g.host.removeSuffix(".opengw.net"), fontWeight = FontWeight.SemiBold, maxLines = 1)
+                                        Text("${g.pingMs} ms · ${"%.0f".format(g.speedMbps)} Mbit/s · ${g.sessions} utenti",
+                                            fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                    Text("Connetti", color = VarcoColors.Accent, fontSize = 13.sp)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 

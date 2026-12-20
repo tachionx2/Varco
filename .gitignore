@@ -8,3 +8,5 @@ android/local.properties
 node_modules/
 tests/popup-*.png
 __pycache__/
+android/app/src/main/jniLibs/
+android/app/src/main/assets/NOTICE-OPENVPN.txt

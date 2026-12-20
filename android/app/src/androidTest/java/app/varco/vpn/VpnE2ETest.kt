@@ -126,6 +126,45 @@ class VpnE2ETest {
         log("server morto -> errore: ${Vpn.state.value.error}")
         Vpn.disconnect()
         Vpn.store.servers = emptyList()
+
+        // 8) OpenVPN con nome utente e password (VPN di lavoro/università)
+        val ovpnText = String(Base64.decode(InstrumentationRegistry.getArguments().getString("ovpnConf")!!, Base64.DEFAULT))
+        val o = Server.parse(ovpnText, "Lavoro")
+        assertTrue("riconosciuto come OpenVPN", o.isOpenVpn)
+        assertTrue("chiede le credenziali", o.needsAuth)
+        Vpn.addServers(listOf(o))
+        val oid = Vpn.store.servers.first { it.isOpenVpn }.id
+        Vpn.select(oid)
+        Vpn.renameServer(oid, "Lavoro", "IT", "prova", "sbagliata")
+        val bad = Vpn.connect()
+        assertNotNull("password errata rifiutata", bad)
+        assertTrue("messaggio credenziali: $bad", bad!!.contains("non accettati"))
+        log("OpenVPN password errata -> $bad")
+        Vpn.renameServer(oid, "Lavoro", "IT", "prova", "s3gr3ta pass")
+        assertNull(Vpn.connect())
+        waitFor("OpenVPN connesso e verificato", 60) { Vpn.state.value.status == Status.ON && Vpn.state.value.ip != null }
+        waitFor("rete VPN attiva (OpenVPN)", 15) { vpnActive() }
+        log("OpenVPN connesso: ${Vpn.state.value.ip}")
+        Vpn.pause(1)
+        waitFor("OpenVPN spento in pausa", 15) { !vpnActive() }
+        waitFor("OpenVPN ripreso dopo la pausa", 120) { Vpn.state.value.status == Status.ON && Vpn.state.value.ip != null }
+        log("OpenVPN: pausa e ripresa ok")
+        Vpn.disconnect()
+        waitFor("OpenVPN spento", 15) { !vpnActive() }
+        log("OpenVPN disconnesso")
+
+        // 9) Server gratuiti VPN Gate: elenco reale e prova di collegamento (dipende da server esterni: solo informativo)
+        val gate = runCatching { VpnGate.list(ctx, force = true) }
+        log("VPN Gate: ${gate.getOrNull()?.size ?: 0} server, ${gate.getOrNull()?.map { it.country }?.distinct()?.size ?: 0} paesi ${gate.exceptionOrNull()?.message ?: ""}")
+        gate.getOrNull()?.take(4)?.forEach { g ->
+            Vpn.useGate(g)
+            delay(1000)
+            waitFor("tentativo VPN Gate", 70) { Vpn.state.value.status != Status.CONNECTING }
+            runCatching { waitFor("verifica VPN Gate", 40) { Vpn.state.value.ip != null || Vpn.state.value.status != Status.ON } }
+            log("VPN Gate ${g.country} ${g.host}: ${Vpn.state.value.status} ip=${Vpn.state.value.ip} err=${Vpn.state.value.error}")
+            Vpn.disconnect()
+        }
+        Vpn.store.servers = emptyList()
         scenario.close()
     }
 }

@@ -21,6 +21,15 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.14.3"
+      - name: Componente OpenVPN (compilato da android/openvpn/build.sh)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download openvpn-android -p openvpn-android.tar.gz -R "$GITHUB_REPOSITORY" -D /tmp/ovpn
+          mkdir -p android/app/src/main/jniLibs android/app/src/main/assets
+          tar xzf /tmp/ovpn/openvpn-android.tar.gz -C android/app/src/main/jniLibs
+          mv android/app/src/main/jniLibs/NOTICE-OPENVPN.txt android/app/src/main/assets/
+          find android/app/src/main/jniLibs -type f
       - name: Compila APK
         working-directory: android
         env:
@@ -51,6 +60,15 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.14.3"
+      - name: Componente OpenVPN (compilato da android/openvpn/build.sh)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download openvpn-android -p openvpn-android.tar.gz -R "$GITHUB_REPOSITORY" -D /tmp/ovpn
+          mkdir -p android/app/src/main/jniLibs android/app/src/main/assets
+          tar xzf /tmp/ovpn/openvpn-android.tar.gz -C android/app/src/main/jniLibs
+          mv android/app/src/main/jniLibs/NOTICE-OPENVPN.txt android/app/src/main/assets/
+          find android/app/src/main/jniLibs -type f
       - name: Compila app e test
         working-directory: android
         run: gradle :app:assembleDebug :app:assembleDebugAndroidTest
@@ -68,6 +86,45 @@ jobs:
           printf '# Varco: {"n":"CI Milano","c":"IT","ci":"Milano"}\n[Interface]\nPrivateKey = %s\nAddress = 10.77.0.2/32\nDNS = 1.1.1.1\n\n[Peer]\nPublicKey = %s\nEndpoint = 10.0.2.2:51820\nAllowedIPs = 0.0.0.0/0\nPersistentKeepalive = 25\n' \
             "$(cat /tmp/wg/c.key)" "$(cat /tmp/wg/s.pub)" > /tmp/wg/client.conf
           echo "WGCONF=$(base64 -w0 /tmp/wg/client.conf)" >> "$GITHUB_ENV"
+      - name: Server OpenVPN di prova (con nome utente e password)
+        run: |
+          sudo apt-get install -y -qq openvpn >/dev/null
+          D=/tmp/ovs; mkdir -p $D; cd $D
+          openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 2 -subj /CN=varco-ca -keyout ca.key -out ca.crt 2>/dev/null
+          openssl req -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -subj /CN=server -keyout server.key -out server.csr 2>/dev/null
+          printf 'extendedKeyUsage=serverAuth\nkeyUsage=digitalSignature,keyAgreement\n' > ext
+          openssl x509 -req -in server.csr -CA ca.crt -CAkey ca.key -CAcreateserial -days 2 -out server.crt -extfile ext 2>/dev/null
+          printf '#!/bin/sh\n[ "$(sed -n 1p "$1")" = prova ] && [ "$(sed -n 2p "$1")" = "s3gr3ta pass" ]\n' > check.sh; chmod 755 check.sh
+          cat > server.conf <<EOF
+          port 1194
+          proto udp
+          dev tun
+          ca $D/ca.crt
+          cert $D/server.crt
+          key $D/server.key
+          dh none
+          topology subnet
+          server 10.88.0.0 255.255.255.0
+          push "redirect-gateway def1 bypass-dhcp"
+          push "dhcp-option DNS 1.1.1.1"
+          verify-client-cert none
+          username-as-common-name
+          script-security 2
+          auth-user-pass-verify $D/check.sh via-file
+          tmp-dir $D
+          data-ciphers AES-256-GCM:AES-128-GCM:CHACHA20-POLY1305
+          keepalive 10 60
+          verb 3
+          EOF
+          sed -i 's/^ *//' server.conf
+          IF=$(ip -4 route show default | awk '{print $5; exit}')
+          sudo iptables -t nat -A POSTROUTING -s 10.88.0.0/24 -o "$IF" -j MASQUERADE
+          sudo iptables -I FORWARD -s 10.88.0.0/24 -j ACCEPT; sudo iptables -I FORWARD -d 10.88.0.0/24 -j ACCEPT
+          sudo openvpn --config server.conf --daemon --log $D/server.log
+          { echo client; echo dev tun; echo proto udp; echo remote 10.0.2.2 1194; echo nobind; echo remote-cert-tls server
+            echo auth-user-pass; echo "<ca>"; cat ca.crt; echo "</ca>"; } > client.ovpn
+          echo "OVPNCONF=$(base64 -w0 client.ovpn)" >> "$GITHUB_ENV"
+          sleep 2; tail -3 $D/server.log
       - name: Abilita KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -86,7 +143,7 @@ jobs:
             adb install -r android/app/build/outputs/apk/debug/app-debug.apk
             adb install -r android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
             adb shell appops set app.varco.vpn ACTIVATE_VPN allow
-            adb shell am instrument -w -e wgConf "$WGCONF" -e class app.varco.vpn.VpnE2ETest app.varco.vpn.test/androidx.test.runner.AndroidJUnitRunner | tee /tmp/e2e.txt
+            adb shell am instrument -w -e wgConf "$WGCONF" -e ovpnConf "$OVPNCONF" -e class app.varco.vpn.VpnE2ETest app.varco.vpn.test/androidx.test.runner.AndroidJUnitRunner | tee /tmp/e2e.txt
             adb logcat -d | grep -E "VARCO-E2E|AndroidRuntime|FATAL" > /tmp/logcat.txt || true
             grep -q "^OK (" /tmp/e2e.txt
             adb shell cmd uimode night yes; adb shell am force-stop app.varco.vpn; adb shell am start -W -n app.varco.vpn/.MainActivity; sleep 5; adb exec-out screencap -p > /tmp/screen-scuro.png
@@ -101,6 +158,7 @@ jobs:
         if: always()
         run: |
           cat /tmp/logcat.txt || true
+          tail -15 /tmp/ovs/server.log || true
           sudo wg show wg0 transfer
           RX=$(sudo wg show wg0 transfer | awk '{print $2}')
           echo "Byte ricevuti dal telefono: $RX"

@@ -8,6 +8,7 @@ import android.content.ComponentName
 import com.wireguard.android.backend.GoBackend
 import com.wireguard.android.backend.Tunnel
 import com.wireguard.config.Config
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -20,6 +21,8 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.ByteArrayInputStream
 
 enum class Status { OFF, CONNECTING, ON, PAUSED, ERROR }
@@ -41,6 +44,7 @@ object Vpn {
     // DNS gratuiti di AdGuard: bloccano pubblicità e tracciamento in tutte le app.
     private val ADBLOCK_DNS = "94.140.14.14, 94.140.15.15, 2a10:50c0::ad1:ff, 2a10:50c0::ad2:ff"
     private const val DEFAULT_DNS = "1.1.1.1, 9.9.9.9"
+    const val SOURCE_VPNGATE = "vpngate"
 
     private lateinit var app: Context
     lateinit var store: Store
@@ -67,7 +71,7 @@ object Vpn {
      */
     private suspend fun onUnexpectedDown() {
         delay(700)
-        if (_state.value.status != Status.ON) return
+        if (_state.value.status != Status.ON || ovpn != null) return
         if (runCatching { backend.getState(tunnel) }.getOrNull() == Tunnel.State.UP) return
         if (VpnService.prepare(app) != null || !store.wantConnected) {
             store.wantConnected = false
@@ -132,6 +136,74 @@ object Vpn {
     private fun dnsOf(cfg: String) =
         Regex("""(?im)^\s*DNS\s*=\s*(.+)$""").find(cfg)?.groupValues?.get(1)?.trim()?.takeIf { it.isNotEmpty() }
 
+    // ---------- OpenVPN ----------
+    @Volatile private var ovpn: OpenVpnSession? = null
+
+    private fun stopOpenVpn() {
+        val s = ovpn
+        ovpn = null
+        s?.stop()
+        if (s != null) OpenVpnService.stop(app)
+    }
+
+    /** Il sistema ha tolto la VPN a Varco (altra VPN attivata o spenta dalle impostazioni). */
+    fun onOpenVpnRevoked() {
+        scope.launch {
+            if (ovpn == null) return@launch
+            stopOpenVpn()
+            store.wantConnected = false
+            _state.update { it.copy(status = Status.OFF, ip = null) }
+            updateTile()
+            refreshIp()
+        }
+    }
+
+    private suspend fun connectOpenVpn(server: Server) {
+        runCatching { backend.setState(tunnel, Tunnel.State.DOWN, null) }
+        stopOpenVpn()
+        val svc = withContext(Dispatchers.IO) { OpenVpnService.obtain(app) }
+            ?: throw IllegalStateException("servizio VPN di Android non disponibile")
+        val result = CompletableDeferred<String?>()
+        // Blocco pubblicità con i server gratuiti; con le VPN di lavoro/università tengo i loro DNS (servono per la rete interna).
+        val forcedDns = if (store.adblock && server.source == SOURCE_VPNGATE) ADBLOCK_DNS.split(',').map { it.trim() } else null
+        val ref = java.util.concurrent.atomic.AtomicReference<OpenVpnSession?>(null)
+        val session = OpenVpnSession(app, svc, server, forcedDns, store.excludedApps.filter { it != app.packageName }.toSet()) { st, detail ->
+            val me = ref.get()
+            if (ovpn !== me && result.isCompleted) return@OpenVpnSession
+            when (st) {
+                "CONNECTED" -> if (!result.complete(null)) {
+                    _state.update { it.copy(status = Status.ON, error = null) }
+                    verify()
+                }
+                "RECONNECTING" -> if (result.isCompleted && _state.value.status == Status.ON) {
+                    _state.update { it.copy(status = Status.CONNECTING, ip = null) }
+                }
+                "AUTH_FAILED" -> {
+                    val msg = if (server.user.isBlank()) "Questo server chiede nome utente e password: inseriscili con Modifica nell'elenco dei server."
+                    else "Nome utente o password non accettati dal server."
+                    if (!result.complete(msg)) { scope.launch { stopOpenVpn() }; setError(msg) }
+                }
+                "EXITED", "FATAL" -> {
+                    val last = me?.lastLog()?.lines()?.lastOrNull { it.isNotBlank() }?.take(160) ?: detail
+                    val msg = "OpenVPN si è fermato: $last"
+                    if (!result.complete(msg) && store.wantConnected && ovpn === me) {
+                        ovpn = null
+                        _state.update { it.copy(status = Status.ERROR, error = msg, ip = null) }
+                        updateTile()
+                    }
+                }
+            }
+        }
+        ref.set(session)
+        ovpn = session
+        withContext(Dispatchers.IO) { session.start() }
+        val err = withTimeoutOrNull(45_000) { result.await() } ?: "Il server non risponde (OpenVPN): prova un altro server."
+        if (err != null) {
+            stopOpenVpn()
+            throw IllegalStateException(err)
+        }
+    }
+
     /** Connette al server selezionato. Restituisce un messaggio d'errore o null. */
     suspend fun connect(): String? = lock.withLock {
         val server = store.selected() ?: return@withLock "Aggiungi prima un server".also { setError(it) }
@@ -141,15 +213,21 @@ object Vpn {
         ipJob?.cancel()
         _state.update { it.copy(status = Status.CONNECTING, error = null, server = server, pausedUntil = 0, ip = null) }
         try {
-            val cfg = buildConfig(server)
-            backend.setState(tunnel, Tunnel.State.UP, cfg) // se era già su, la libreria lo riconfigura
+            if (server.isOpenVpn) {
+                connectOpenVpn(server)
+            } else {
+                stopOpenVpn()
+                val cfg = buildConfig(server)
+                backend.setState(tunnel, Tunnel.State.UP, cfg) // se era già su, la libreria lo riconfigura
+            }
             _state.update { it.copy(status = Status.ON) }
             updateTile()
             verify()
             null
         } catch (e: Exception) {
             store.wantConnected = false
-            val msg = "Connessione non riuscita: ${e.message ?: e.javaClass.simpleName}"
+            val msg = if (e is IllegalStateException && server.isOpenVpn) e.message ?: "Connessione non riuscita"
+            else "Connessione non riuscita: ${e.message ?: e.javaClass.simpleName}"
             runCatching { backend.setState(tunnel, Tunnel.State.DOWN, null) }
             setError(msg)
             msg
@@ -160,6 +238,7 @@ object Vpn {
         store.wantConnected = false
         store.pausedUntil = 0
         runCatching { backend.setState(tunnel, Tunnel.State.DOWN, null) }
+        stopOpenVpn()
         _state.update { it.copy(status = Status.OFF, error = null, pausedUntil = 0, ip = null) }
         PauseService.stop(app)
         updateTile()
@@ -172,6 +251,7 @@ object Vpn {
         store.pausedUntil = until
         store.wantConnected = true
         runCatching { backend.setState(tunnel, Tunnel.State.DOWN, null) }
+        stopOpenVpn()
         _state.update { it.copy(status = Status.PAUSED, pausedUntil = until, error = null, ip = null) }
         PauseService.start(app, until)
         updateTile()
@@ -242,11 +322,23 @@ object Vpn {
         publish()
     }
 
-    fun renameServer(id: String, name: String, country: String) {
+    fun renameServer(id: String, name: String, country: String, user: String? = null, pass: String? = null) {
         store.servers = store.servers.map {
-            if (it.id == id) it.copy(name = name.trim().ifBlank { it.name }, country = country) else it
+            if (it.id == id) it.copy(
+                name = name.trim().ifBlank { it.name }, country = country,
+                user = user?.trim() ?: it.user, pass = pass ?: it.pass,
+            ) else it
         }
         publish()
+    }
+
+    /** Usa un server gratuito VPN Gate: lo aggiunge (sostituendo il precedente gratuito) e si collega. */
+    fun useGate(g: GateServer) {
+        val s = g.toServer()
+        store.servers = store.servers.filter { it.source != SOURCE_VPNGATE || it.id == s.id }.filter { it.id != s.id } + s
+        store.selectedId = s.id
+        publish()
+        scope.launch { connect(); PauseService.stop(app) }
     }
 
     fun deleteServer(id: String) {
