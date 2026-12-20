@@ -32,6 +32,72 @@ jobs:
         with:
           name: varco-android
           path: varco-android-*.apk
+
+  # Prova reale su emulatore Android con un server WireGuard vero sulla macchina di CI.
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.14.3"
+      - name: Compila app e test
+        working-directory: android
+        run: gradle :app:assembleDebug :app:assembleDebugAndroidTest
+      - name: Server WireGuard di prova
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq wireguard-tools >/dev/null
+          umask 077; mkdir -p /tmp/wg
+          wg genkey | tee /tmp/wg/s.key | wg pubkey > /tmp/wg/s.pub
+          wg genkey | tee /tmp/wg/c.key | wg pubkey > /tmp/wg/c.pub
+          IF=$(ip -4 route show default | awk '{print $5; exit}')
+          printf '[Interface]\nAddress = 10.77.0.1/24\nListenPort = 51820\nPrivateKey = %s\nPostUp = iptables -I FORWARD -i wg0 -j ACCEPT; iptables -I FORWARD -o wg0 -j ACCEPT; iptables -t nat -A POSTROUTING -s 10.77.0.0/24 -o %s -j MASQUERADE\n\n[Peer]\nPublicKey = %s\nAllowedIPs = 10.77.0.2/32\n' \
+            "$(cat /tmp/wg/s.key)" "$IF" "$(cat /tmp/wg/c.pub)" | sudo tee /etc/wireguard/wg0.conf >/dev/null
+          sudo sysctl -q -w net.ipv4.ip_forward=1
+          sudo wg-quick up wg0
+          printf '# Varco: {"n":"CI Milano","c":"IT","ci":"Milano"}\n[Interface]\nPrivateKey = %s\nAddress = 10.77.0.2/32\nDNS = 1.1.1.1\n\n[Peer]\nPublicKey = %s\nEndpoint = 10.0.2.2:51820\nAllowedIPs = 0.0.0.0/0\nPersistentKeepalive = 25\n' \
+            "$(cat /tmp/wg/c.key)" "$(cat /tmp/wg/s.pub)" > /tmp/wg/client.conf
+          echo "WGCONF=$(base64 -w0 /tmp/wg/client.conf)" >> "$GITHUB_ENV"
+      - name: Abilita KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - name: Test su emulatore Android 14
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+          disable-animations: true
+          script: |
+            adb install -r android/app/build/outputs/apk/debug/app-debug.apk
+            adb install -r android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+            adb shell appops set app.varco.vpn ACTIVATE_VPN allow
+            adb shell am instrument -w -e wgConf "$WGCONF" -e class app.varco.vpn.VpnE2ETest app.varco.vpn.test/androidx.test.runner.AndroidJUnitRunner | tee /tmp/e2e.txt
+            adb logcat -d | grep -E "VARCO-E2E|AndroidRuntime|FATAL" > /tmp/logcat.txt || true
+            grep -q "^OK (" /tmp/e2e.txt
+      - name: Traffico passato dal server WireGuard
+        if: always()
+        run: |
+          cat /tmp/logcat.txt || true
+          sudo wg show wg0 transfer
+          RX=$(sudo wg show wg0 transfer | awk '{print $2}')
+          echo "Byte ricevuti dal telefono: $RX"
+          test "${RX:-0}" -gt 100000
+
+  release:
+    needs: [build, e2e]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: varco-android
       - name: Pubblica nella release "android-latest"
         uses: softprops/action-gh-release@v2
         with:
@@ -41,5 +107,5 @@ jobs:
           make_latest: false
           files: varco-android-*.apk
           body: |
-            APK compilato automaticamente dal commit ${{ github.sha }}.
+            APK compilato e provato su emulatore Android 14 con un server WireGuard reale (commit ${{ github.sha }}).
             Installazione: scarica l'APK sul telefono, aprilo e consenti "Installa app sconosciute".
