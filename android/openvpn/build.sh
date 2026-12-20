@@ -46,7 +46,7 @@ for ABI in arm64-v8a armeabi-v7a x86_64; do
       --disable-iproute2 >/dev/null
     sed -i '/HAVE_LIBCAPNG/d' config.h
     # su Android vale TARGET_ANDROID (come in "OpenVPN for Android"), non le parti specifiche di Linux
-    sed -i '/define TARGET_LINUX/d' config.h
+    sed -i '/define TARGET_LINUX/d;/ENABLE_FEATURE_TUN_PERSIST/d' config.h
     make -j"$(nproc)" >/dev/null
     grep -q "OPENTUN" src/openvpn/openvpn || { echo "supporto Android (OPENTUN) mancante" >&2; exit 1; }
     "$STRIP" src/openvpn/openvpn
