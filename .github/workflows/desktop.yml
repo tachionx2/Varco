@@ -13,6 +13,7 @@ jobs:
   # Prova reale su Linux: server WireGuard in un namespace di rete, Varco lo usa come utente normale.
   linux-e2e:
     runs-on: ubuntu-24.04
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
       - name: Dipendenze
@@ -34,6 +35,7 @@ jobs:
           sudo sh desktop/src-tauri/scripts/deb-postinst
           sudo cat /etc/sudoers.d/varco
       - name: Prova completa (connessione, DNS, pausa, server spento)
+        timeout-minutes: 15
         run: bash desktop/tests/linux-e2e.sh desktop/src-tauri/target/release/varco
       - name: L'interfaccia grafica si avvia
         run: |
