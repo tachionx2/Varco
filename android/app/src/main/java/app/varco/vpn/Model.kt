@@ -23,6 +23,7 @@ data class Server(
     val cloudId: String = "",   // id del server a ore presso Vultr
 ) {
     val isOpenVpn: Boolean get() = kind == KIND_OVPN
+    val isTorLocal: Boolean get() = kind == KIND_TORLOCAL
 
     /** Indirizzo del pannello del server dentro il tunnel (es. 10.67.67.2 -> 10.67.67.1). */
     val panelGateway: String?
@@ -49,6 +50,15 @@ data class Server(
 
         const val KIND_WG = "wg"
         const val KIND_OVPN = "ovpn"
+        const val KIND_TORLOCAL = "torlocal"
+        const val TORLOCAL_ID = "tor-local"
+
+        /** "Tor da solo": nessun server, Tor gira dentro Varco. country = paese di uscita ("" automatico). */
+        fun torLocal(exitCc: String = "") = Server(
+            TORLOCAL_ID, "Tor · anonimato gratuito", exitCc,
+            if (exitCc.isBlank()) "Uscita Tor: automatica" else "Uscita Tor: ${countryName(exitCc)}", "",
+            tor = true, kind = KIND_TORLOCAL, source = KIND_TORLOCAL,
+        )
 
         /**
          * Legge un profilo WireGuard (da QR, file o testo incollato).

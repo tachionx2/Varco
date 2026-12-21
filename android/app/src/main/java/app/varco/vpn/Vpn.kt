@@ -73,7 +73,7 @@ object Vpn {
      */
     private suspend fun onUnexpectedDown() {
         delay(700)
-        if (_state.value.status != Status.ON || ovpn != null) return
+        if (_state.value.status != Status.ON || ovpn != null || TorLocal.active) return
         if (runCatching { backend.getState(tunnel) }.getOrNull() == Tunnel.State.UP) return
         if (VpnService.prepare(app) != null || !store.wantConnected) {
             store.wantConnected = false
@@ -148,6 +148,38 @@ object Vpn {
         val s = ovpn
         ovpn = null
         s?.stop()
+        if (TorLocal.active) TorLocal.stopAll(app)
+    }
+
+    /** Il sistema ha tolto la VPN "Tor da solo" (altra VPN o spenta dalle impostazioni). */
+    fun onTorRevoked() {
+        scope.launch {
+            if (!TorLocal.active || _state.value.status == Status.CONNECTING) return@launch
+            TorLocal.stopAll(app)
+            store.wantConnected = false
+            _state.update { it.copy(status = Status.OFF, ip = null) }
+            updateTile()
+            refreshIp()
+        }
+    }
+
+    private suspend fun connectTorLocal(server: Server) {
+        runCatching { backend.setState(tunnel, Tunnel.State.DOWN, null) }
+        val s = ovpn; ovpn = null; s?.stop()
+        val err = TorLocal.start(app, server.country, store.adblock, store.excludedApps.filter { it != app.packageName }.toSet()) { progress(it) }
+        progress(null)
+        if (err != null) {
+            TorLocal.stopAll(app)
+            throw IllegalStateException(err)
+        }
+    }
+
+    /** Sceglie "Tor da solo" (lo aggiunge all'elenco se manca) e si collega. */
+    fun useTorLocal() {
+        if (store.servers.none { it.isTorLocal }) store.servers = listOf(Server.torLocal()) + store.servers
+        store.selectedId = Server.TORLOCAL_ID
+        publish()
+        scope.launch { connect(); PauseService.stop(app) }
     }
 
     /** Il sistema ha tolto la VPN a Varco (altra VPN attivata o spenta dalle impostazioni). */
@@ -225,7 +257,9 @@ object Vpn {
         ipJob?.cancel()
         _state.update { it.copy(status = Status.CONNECTING, error = null, server = server, pausedUntil = 0, ip = null) }
         try {
-            if (server.isOpenVpn) {
+            if (server.isTorLocal) {
+                connectTorLocal(server)
+            } else if (server.isOpenVpn) {
                 connectOpenVpn(server)
             } else {
                 stopOpenVpn()
@@ -239,7 +273,7 @@ object Vpn {
             null
         } catch (e: Exception) {
             store.wantConnected = false
-            val msg = if (e is IllegalStateException && server.isOpenVpn) e.message ?: "Connessione non riuscita"
+            val msg = if (e is IllegalStateException && (server.isOpenVpn || server.isTorLocal)) e.message ?: "Connessione non riuscita"
             else "Connessione non riuscita: ${e.message ?: e.javaClass.simpleName}"
             runCatching { backend.setState(tunnel, Tunnel.State.DOWN, null) }
             setError(msg)
@@ -280,17 +314,20 @@ object Vpn {
         ipJob = scope.launch {
             _state.update { it.copy(checkingIp = true) }
             var info: IpInfo? = null
+            // Con "Tor da solo" Varco è fuori dalla VPN: il controllo passa esplicitamente da Tor.
+            val viaTor = store.selected()?.isTorLocal == true
             // Dopo una (ri)connessione WireGuard può impiegare qualche secondo per la prima stretta di mano.
             for (attempt in 1..4) {
                 delay(longArrayOf(800L, 2000L, 3000L, 4000L)[attempt - 1])
-                info = Net.myIp()
+                info = if (viaTor) Net.myIp(30_000, TorLocal.proxy) else Net.myIp()
                 if (info != null) break
             }
             val s = _state.value
             if (s.status != Status.ON && s.status != Status.ERROR) return@launch
             _state.update {
                 if (info == null) it.copy(checkingIp = false, ip = null, status = Status.ERROR,
-                    error = "Il server non risponde. Controlla che sia acceso e che la porta UDP 51820 sia aperta.")
+                    error = if (viaTor) "Tor non risponde in questo momento: tocca Riprova."
+                    else "Il server non risponde. Controlla che sia acceso e che la porta UDP 51820 sia aperta.")
                 else it.copy(checkingIp = false, ip = info, error = null, status = Status.ON)
             }
             updateTile()
@@ -397,10 +434,12 @@ object Vpn {
 
     // ---------- Tor sopra la VPN: paese di uscita scelto dall'app ----------
     suspend fun torExit(): String? = runCatching {
+        store.selected()?.takeIf { it.isTorLocal }?.let { return it.country }
         Net.panel(store.selected()?.panelGateway ?: return null, "/tor").optString("exit")
     }.getOrNull()
 
     suspend fun torCountries(): Map<String, Int> {
+        if (store.selected()?.isTorLocal == true) return withContext(Dispatchers.IO) { TorLocal.countries() }
         val o = Net.panel(store.selected()?.panelGateway ?: throw IllegalStateException("nessun server"), "/tor/countries")
             .getJSONObject("countries")
         return o.keys().asSequence().associateWith { o.getInt(it) }
@@ -409,6 +448,16 @@ object Vpn {
     /** Cambia il paese di uscita di Tor sul proprio server; poi verifica il nuovo indirizzo. */
     suspend fun setTorExit(cc: String): String? {
         val s = store.selected() ?: return "Nessun server"
+        if (s.isTorLocal) {
+            _state.update { it.copy(ip = null, checkingIp = true) }
+            val err = TorLocal.setExit(app, cc)
+            if (err == null) {
+                store.servers = store.servers.map { if (it.id == s.id) Server.torLocal(cc) else it }
+                publish()
+            }
+            verify()
+            return err
+        }
         val gw = s.panelGateway ?: return "Questo profilo non ha il pannello del server"
         return try {
             Net.panel(gw, "/tor?exit=${if (cc.isBlank()) "auto" else cc}", post = true)

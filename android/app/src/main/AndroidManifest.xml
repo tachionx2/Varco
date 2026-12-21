@@ -67,6 +67,12 @@
             android:exported="false"
             android:permission="android.permission.BIND_VPN_SERVICE" />
 
+        <!-- Servizio VPN per "Tor da solo" (Tor dentro Varco, nessun server) -->
+        <service
+            android:name=".TorVpnService"
+            android:exported="false"
+            android:permission="android.permission.BIND_VPN_SERVICE" />
+
         <!-- Timer della pausa: riprende la VPN da solo -->
         <service
             android:name=".PauseService"

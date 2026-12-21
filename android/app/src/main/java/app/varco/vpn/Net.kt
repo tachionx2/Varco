@@ -13,10 +13,10 @@ import java.net.URL
 data class IpInfo(val ip: String, val country: String, val city: String)
 
 object Net {
-    private fun get(url: String, timeoutMs: Int = 5000): JSONObject = JSONObject(getText(url, timeoutMs))
+    private fun get(url: String, timeoutMs: Int = 5000, proxy: java.net.Proxy? = null): JSONObject = JSONObject(getText(url, timeoutMs, proxy))
 
-    private fun getText(url: String, timeoutMs: Int = 5000): String {
-        val c = URL(url).openConnection() as HttpURLConnection
+    private fun getText(url: String, timeoutMs: Int = 5000, proxy: java.net.Proxy? = null): String {
+        val c = (if (proxy != null) URL(url).openConnection(proxy) else URL(url).openConnection()) as HttpURLConnection
         c.connectTimeout = timeoutMs
         c.readTimeout = timeoutMs
         c.useCaches = false
@@ -35,22 +35,23 @@ object Net {
      * Indirizzo con cui i siti ti vedono. null se non c'è connessione entro [timeoutMs]:
      * la rete bloccata (server spento) non deve lasciare l'utente in attesa per minuti.
      */
-    suspend fun myIp(timeoutMs: Long = 12_000): IpInfo? {
-        val job = io.async { lookupIp() }
+    suspend fun myIp(timeoutMs: Long = 12_000, proxy: java.net.Proxy? = null): IpInfo? {
+        val job = io.async { lookupIp(proxy) }
         return withTimeoutOrNull(timeoutMs) { job.await() } ?: run { job.cancel(); null }
     }
 
-    private suspend fun lookupIp(): IpInfo? = withContext(Dispatchers.IO) {
+    private suspend fun lookupIp(proxy: java.net.Proxy? = null): IpInfo? = withContext(Dispatchers.IO) {
+        val t = if (proxy != null) 12_000 else 5000
         runCatching {
-            val o = get("https://ipinfo.io/json")
+            val o = get("https://ipinfo.io/json", t, proxy)
             IpInfo(o.getString("ip"), o.optString("country"), o.optString("city"))
         }.recoverCatching {
             // Cloudflare: molto affidabile, risponde "ip=..." e "loc=XX" in testo semplice
-            val t = getText("https://www.cloudflare.com/cdn-cgi/trace")
-            val kv = t.lines().mapNotNull { l -> l.split('=', limit = 2).takeIf { it.size == 2 }?.let { it[0] to it[1] } }.toMap()
+            val tr = getText("https://www.cloudflare.com/cdn-cgi/trace", t, proxy)
+            val kv = tr.lines().mapNotNull { l -> l.split('=', limit = 2).takeIf { it.size == 2 }?.let { it[0] to it[1] } }.toMap()
             IpInfo(kv.getValue("ip"), kv["loc"].orEmpty(), "")
         }.recoverCatching {
-            val o = get("https://api.country.is/")
+            val o = get("https://api.country.is/", t, proxy)
             IpInfo(o.getString("ip"), o.optString("country"), "")
         }.getOrNull()
     }

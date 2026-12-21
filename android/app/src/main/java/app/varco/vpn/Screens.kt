@@ -320,6 +320,7 @@ fun ServersScreen(
     onRename: (String, String, String, String?, String?) -> Unit, onDelete: (String) -> Unit,
     onGate: (GateServer, List<GateServer>) -> Unit, editRequest: String?, onEditHandled: () -> Unit,
     onCloud: (CloudRegion) -> Unit,
+    onTor: () -> Unit = {},
 ) {
     var addMenu by remember { mutableStateOf(false) }
     var pasteDialog by remember { mutableStateOf(false) }
@@ -355,7 +356,7 @@ fun ServersScreen(
         if (tab == 2) {
             CloudTab(onCloud)
         } else if (tab == 1) {
-            GateList(onGate)
+            GateList(onGate, onTor)
         } else if (st.servers.isEmpty()) {
             Column(Modifier.fillMaxWidth().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 Text("Nessun server ancora", fontWeight = FontWeight.Bold, fontSize = 18.sp)
@@ -459,7 +460,7 @@ fun ServersScreen(
 
 // ======================================================================= SERVER GRATUITI
 @Composable
-private fun GateList(onPick: (GateServer, List<GateServer>) -> Unit) {
+private fun GateList(onPick: (GateServer, List<GateServer>) -> Unit, onTor: () -> Unit) {
     val ctx = LocalContext.current
     var reload by remember { mutableStateOf(0) }
     var filter by remember { mutableStateOf("") }
@@ -469,6 +470,20 @@ private fun GateList(onPick: (GateServer, List<GateServer>) -> Unit) {
         value = runCatching { VpnGate.list(ctx, force = reload > 0) }
     }
     Column(Modifier.fillMaxSize()) {
+        Box(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+            Card(onClick = onTor) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("🧅", fontSize = 26.sp)
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("Tor · anonimato gratuito", fontWeight = FontWeight.SemiBold)
+                        Text("Nessun server da creare. Il massimo della privacy, più lento: non adatto allo streaming. " +
+                            "Il paese di uscita lo scegli dopo il collegamento.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Text("›", fontSize = 24.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
         Box(Modifier.padding(horizontal = 16.dp)) {
             Notice("Server gratuiti di volontari (rete VPN Gate, Università di Tsukuba). Cambiano il tuo indirizzo e il paese, " +
                 "ma chi li gestisce può vedere il traffico non cifrato e la rete conserva i registri delle connessioni: " +
@@ -656,7 +671,8 @@ fun SettingsScreen(st: VpnState, onBack: () -> Unit, onApps: () -> Unit, onAdblo
                 Spacer(Modifier.height(6.dp))
                 Text("Versione ${BuildConfigHelper.version(LocalContext.current)}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Text("Include OpenVPN 2.6 (GPLv2, github.com/OpenVPN/openvpn) con mbed TLS (Apache 2.0), come programma separato, " +
-                    "e la libreria WireGuard (Apache 2.0). Server gratuiti: rete VPN Gate dell'Università di Tsukuba.",
+                    "la libreria WireGuard (Apache 2.0), Tor di The Tor Project nella versione per Android del Guardian Project (BSD) " +
+                    "e hev-socks5-tunnel (MIT). Server gratuiti: rete VPN Gate dell'Università di Tsukuba.",
                     fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }

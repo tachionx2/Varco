@@ -10,3 +10,5 @@ tests/popup-*.png
 __pycache__/
 android/app/src/main/jniLibs/
 android/app/src/main/assets/NOTICE-OPENVPN.txt
+android/app/src/main/assets/NOTICE-TUN2SOCKS.txt
+android/app/src/main/assets/adblock-domains.txt

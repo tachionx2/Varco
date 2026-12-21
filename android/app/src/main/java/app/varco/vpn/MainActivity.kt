@@ -84,6 +84,7 @@ class MainActivity : ComponentActivity() {
                         onGate = { g, alts -> withPermission { Vpn.useGate(g, alts); screen = Screen.HOME } },
                         editRequest = editRequest, onEditHandled = { editRequest = null },
                         onCloud = { reg -> withPermission { screen = Screen.HOME; lifecycleScope.launch(Dispatchers.IO) { Vpn.startCloud(reg) } } },
+                        onTor = { withPermission { Vpn.useTorLocal(); screen = Screen.HOME } },
                     )
                     Screen.SETTINGS -> SettingsScreen(
                         st = st, onBack = { screen = Screen.HOME }, onApps = { screen = Screen.APPS },

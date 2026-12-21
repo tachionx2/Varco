@@ -29,6 +29,12 @@ jobs:
           mkdir -p android/app/src/main/jniLibs android/app/src/main/assets
           tar xzf /tmp/ovpn/openvpn-android.tar.gz -C android/app/src/main/jniLibs
           mv android/app/src/main/jniLibs/NOTICE-OPENVPN.txt android/app/src/main/assets/
+          # tun2socks per "Tor da solo" (compilato da android/tun2socks/build.sh); se è appena stato
+          # ricompilato aspetto che sia pubblicato
+          for i in $(seq 1 30); do gh release download tun2socks-android -p tun2socks-android.tar.gz -R "$GITHUB_REPOSITORY" -D /tmp/t2s --clobber && break; echo "attendo tun2socks…"; sleep 30; done
+          tar xzf /tmp/t2s/tun2socks-android.tar.gz -C android/app/src/main/jniLibs
+          mv android/app/src/main/jniLibs/NOTICE-TUN2SOCKS.txt android/app/src/main/assets/
+          python3 android/ci/blocklist.py extension/src/rules/ads.json android/app/src/main/assets/adblock-domains.txt
           find android/app/src/main/jniLibs -type f
       - name: Compila APK
         working-directory: android
@@ -68,6 +74,12 @@ jobs:
           mkdir -p android/app/src/main/jniLibs android/app/src/main/assets
           tar xzf /tmp/ovpn/openvpn-android.tar.gz -C android/app/src/main/jniLibs
           mv android/app/src/main/jniLibs/NOTICE-OPENVPN.txt android/app/src/main/assets/
+          # tun2socks per "Tor da solo" (compilato da android/tun2socks/build.sh); se è appena stato
+          # ricompilato aspetto che sia pubblicato
+          for i in $(seq 1 30); do gh release download tun2socks-android -p tun2socks-android.tar.gz -R "$GITHUB_REPOSITORY" -D /tmp/t2s --clobber && break; echo "attendo tun2socks…"; sleep 30; done
+          tar xzf /tmp/t2s/tun2socks-android.tar.gz -C android/app/src/main/jniLibs
+          mv android/app/src/main/jniLibs/NOTICE-TUN2SOCKS.txt android/app/src/main/assets/
+          python3 android/ci/blocklist.py extension/src/rules/ads.json android/app/src/main/assets/adblock-domains.txt
           find android/app/src/main/jniLibs -type f
       - name: Compila app e test
         working-directory: android
@@ -152,6 +164,9 @@ jobs:
             adb shell am instrument -w -e class app.varco.vpn.CloudE2ETest app.varco.vpn.test/androidx.test.runner.AndroidJUnitRunner | tee /tmp/e2e-cloud.txt
             docker exec vultrmock tail -5 /boot.log || true
             grep -q "^OK (" /tmp/e2e-cloud.txt
+            adb shell am instrument -w -e class app.varco.vpn.TorE2ETest app.varco.vpn.test/androidx.test.runner.AndroidJUnitRunner | tee /tmp/e2e-tor.txt
+            adb logcat -d | grep -E "VARCO|TorService|AndroidRuntime|FATAL" | tail -60 > /tmp/logcat-tor.txt || true
+            grep -q "^OK (" /tmp/e2e-tor.txt
             adb shell cmd uimode night yes; adb shell am force-stop app.varco.vpn; adb shell am start -W -n app.varco.vpn/.MainActivity; sleep 5; adb exec-out screencap -p > /tmp/screen-scuro.png
             adb shell cmd uimode night no; adb shell am force-stop app.varco.vpn; adb shell am start -W -n app.varco.vpn/.MainActivity; sleep 5; adb exec-out screencap -p > /tmp/screen-chiaro.png
       - uses: actions/upload-artifact@v4
