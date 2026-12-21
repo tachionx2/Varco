@@ -53,6 +53,25 @@ grep -q '"country":"de"' <<<"$C" && ok "profilo Tor: nodo di uscita in Germania 
 ip netns exec cli2 ping -c1 -W3 1.1.1.1 >/dev/null 2>&1 && fail "profilo Tor: il ping (non-Tor) è uscito!" || ok "profilo Tor: traffico non-Tor bloccato (nessuna fuga)"
 ip netns exec cli2 getent hosts example.com >/dev/null && ok "profilo Tor: DNS risolto tramite Tor"
 
+# Paese di uscita scelto dall'app (pannello raggiungibile solo dentro i tunnel)
+R=$(ip netns exec cli1 curl -s --max-time 10 http://10.66.66.1:8077/tor)
+grep -q '"exit": "DE"' <<<"$R" && ok "pannello app (dal profilo VPN): uscita attuale DE" || fail "pannello wg0: $R"
+R=$(ip netns exec cli2 curl -s --max-time 60 http://10.67.67.1:8077/tor/countries)
+grep -q '"NL"' <<<"$R" && ok "pannello app: elenco paesi con nodi di uscita Tor ($(grep -o '"[A-Z][A-Z]"' <<<"$R" | wc -l) paesi)" || fail "elenco paesi: $R"
+R=$(ip netns exec cli2 curl -s --max-time 60 -X POST "http://10.67.67.1:8077/tor?exit=NL")
+grep -q '"exit": "NL"' <<<"$R" && ok "pannello app: uscita cambiata in NL senza comandi" || fail "cambio uscita: $R"
+T2=""
+for _ in $(seq 1 12); do
+  T2=$(ip netns exec cli2 curl -s --max-time 30 https://check.torproject.org/api/ip || true)
+  grep -q '"IsTor":true' <<<"$T2" && break; sleep 5
+done
+EXIT_IP=$(grep -o '"IP":"[^"]*"' <<<"$T2" | cut -d'"' -f4)
+C=$(curl -s --max-time 30 "https://onionoo.torproject.org/details?search=$EXIT_IP&fields=country" || true)
+grep -q '"country":"nl"' <<<"$C" && ok "dopo il cambio dall'app l'uscita è nei Paesi Bassi ($EXIT_IP)" || fail "uscita dopo cambio: $T2 $C"
+grep -q '"c":"NL"' /etc/wireguard/clients/tor-1.conf && ok "etichetta del profilo Tor aggiornata" || fail "etichetta profilo"
+R=$(curl -s --max-time 5 -o /dev/null -w '%{http_code}' --interface vsrv2 http://10.210.0.1:8077/tor || true)
+[ "$R" != 200 ] && ok "pannello non raggiungibile da fuori dei tunnel" || fail "pannello esposto"
+
 U=$(awk -F= '/^PROXY_USER/{print $2}' /etc/varco/server.env); P=$(awk -F= '/^PROXY_PASS/{print $2}' /etc/varco/server.env)
 N=$(curl -s --noproxy '' --max-time 20 --proxy-insecure --proxy https://127.0.0.1:443 --proxy-user "$U:$P" https://check.torproject.org/api/ip)
 grep -q '"IsTor":false' <<<"$N" && ok "estensione, porta normale: non Tor" || fail "porta normale: $N"

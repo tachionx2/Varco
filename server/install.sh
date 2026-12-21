@@ -127,7 +127,7 @@ install_packages() {
   apt-get update -qq
   local pkgs=(curl jq openssl apache2-utils certbot iptables iproute2 ca-certificates)
   [[ $WITH_WG -eq 1 ]] && pkgs+=(wireguard-tools qrencode)
-  [[ $WITH_TOR -eq 1 ]] && pkgs+=(tor)
+  [[ $WITH_TOR -eq 1 ]] && pkgs+=(tor python3)
   apt-get install -y -qq "${pkgs[@]}" >/dev/null
   # Squid con supporto TLS (su Debian/Ubuntu si chiama squid-openssl)
   if apt-cache show squid-openssl >/dev/null 2>&1; then
@@ -309,11 +309,11 @@ EOF
 write_wg_conf() {
   local ifc; ifc=$(default_iface)
   [[ -n $ifc ]] || die "Interfaccia di rete principale non trovata"
-  local up="iptables -t nat -A POSTROUTING -s $WG_NET4.0/24 -o $ifc -j MASQUERADE; iptables -A FORWARD -i $WG_IF -j ACCEPT; iptables -A FORWARD -o $WG_IF -m state --state RELATED,ESTABLISHED -j ACCEPT; ip6tables -t nat -A POSTROUTING -s $WG_NET6::/64 -o $ifc -j MASQUERADE || true; ip6tables -A FORWARD -i $WG_IF -j ACCEPT || true; ip6tables -A FORWARD -o $WG_IF -m state --state RELATED,ESTABLISHED -j ACCEPT || true"
+  local up="iptables -t nat -A POSTROUTING -s $WG_NET4.0/24 -o $ifc -j MASQUERADE; iptables -I INPUT -i $WG_IF -p tcp --dport 8077 -j ACCEPT; iptables -A FORWARD -i $WG_IF -j ACCEPT; iptables -A FORWARD -o $WG_IF -m state --state RELATED,ESTABLISHED -j ACCEPT; ip6tables -t nat -A POSTROUTING -s $WG_NET6::/64 -o $ifc -j MASQUERADE || true; ip6tables -A FORWARD -i $WG_IF -j ACCEPT || true; ip6tables -A FORWARD -o $WG_IF -m state --state RELATED,ESTABLISHED -j ACCEPT || true"
   write_iface "$WG_IF" "$WG_NET4" "$WG_NET6" "$WG_PORT" "$WG_DIR/peers.conf" "$up"
   if [[ $WITH_TOR -eq 1 ]]; then
     # Tutto il TCP va nel proxy trasparente di Tor, il DNS nel DNS di Tor; il resto viene rifiutato (nessuna fuga).
-    local tup="iptables -t nat -A PREROUTING -i $WGT_IF -p udp --dport 53 -j REDIRECT --to-ports 5353; iptables -t nat -A PREROUTING -i $WGT_IF -p tcp --syn -j REDIRECT --to-ports 9040; iptables -I INPUT -i $WGT_IF -p tcp --dport 9040 -j ACCEPT; iptables -I INPUT -i $WGT_IF -p udp --dport 5353 -j ACCEPT; iptables -A FORWARD -i $WGT_IF -j REJECT; ip6tables -A FORWARD -i $WGT_IF -j REJECT || true"
+    local tup="iptables -t nat -A PREROUTING -i $WGT_IF -p udp --dport 53 -j REDIRECT --to-ports 5353; iptables -t nat -A PREROUTING -i $WGT_IF -p tcp --syn -j REDIRECT --to-ports 9040; iptables -I INPUT -i $WGT_IF -p tcp --dport 9040 -j ACCEPT; iptables -I INPUT -i $WGT_IF -p udp --dport 5353 -j ACCEPT; iptables -A FORWARD -i $WGT_IF -j REJECT; ip6tables -A FORWARD -i $WGT_IF -j REJECT || true; iptables -t nat -I PREROUTING -i $WGT_IF -d $WGT_NET4.1 -p tcp --dport 8077 -j RETURN; iptables -I INPUT -i $WGT_IF -p tcp --dport 8077 -j ACCEPT"
     write_iface "$WGT_IF" "$WGT_NET4" "$WGT_NET6" "$WGT_PORT" "$WG_DIR/peers-tor.conf" "$tup"
   fi
 }
@@ -471,6 +471,186 @@ setup_tor() {
   fi
 }
 
+# Pannello di controllo per l'app (solo dentro i tunnel): scelta del paese di uscita Tor senza comandi.
+setup_ctl() {
+  [[ $WITH_TOR -eq 1 && $WITH_WG -eq 1 ]] || return 0
+  install -d -m 0755 /usr/local/lib/varco
+  cat >/usr/local/lib/varco/varco-ctl.py <<'PY'
+#!/usr/bin/env python3
+"""Varco — pannello di controllo del server, raggiungibile SOLO dentro i tunnel WireGuard.
+Permette all'app di scegliere il paese di uscita di Tor senza comandi.
+
+GET  /tor            -> {"exit": "DE" | "", "running": true}
+GET  /tor/countries  -> {"countries": {"DE": 412, "NL": 230, ...}}  (nodi di uscita Tor attivi per paese)
+POST /tor?exit=DE    -> cambia paese di uscita ("auto" = qualunque)
+"""
+import json, os, re, subprocess, sys, threading, time, urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import urlparse, parse_qs
+
+TORRC = "/etc/tor/torrc"
+ENV = "/etc/varco/server.env"
+CLIENTS = "/etc/wireguard/clients"
+PORT = 8077
+_cache = {"t": 0, "data": None}
+_lock = threading.Lock()
+
+
+def current_exit():
+    try:
+        for line in open(TORRC):
+            m = re.match(r"^ExitNodes \{([a-z]{2})\}", line.strip())
+            if m:
+                return m.group(1).upper()
+    except OSError:
+        pass
+    return ""
+
+
+def set_exit(cc):
+    with _lock:
+        lines = open(TORRC).read().splitlines()
+        out, inside = [], False
+        for l in lines:
+            if l.startswith("## >>> Varco"):
+                inside = True
+            if inside and (l.startswith("ExitNodes ") or l.startswith("StrictNodes ")):
+                continue
+            if inside and l.startswith("## <<< Varco"):
+                if cc:
+                    out += ["ExitNodes {%s}" % cc.lower(), "StrictNodes 1"]
+                inside = False
+            out.append(l)
+        tmp = TORRC + ".new"
+        open(tmp, "w").write("\n".join(out) + "\n")
+        os.replace(tmp, TORRC)
+        # memoria della scelta (rilanci di install.sh) ed etichette dei profili
+        try:
+            env = open(ENV).read()
+            env = re.sub(r"(?m)^TOR_EXIT=.*$", "TOR_EXIT=" + cc, env) if "TOR_EXIT=" in env else env + "TOR_EXIT=%s\n" % cc
+            open(ENV, "w").write(env)
+        except OSError:
+            pass
+        label = cc or "automatica"
+        for f in os.listdir(CLIENTS) if os.path.isdir(CLIENTS) else []:
+            p = os.path.join(CLIENTS, f)
+            try:
+                t = open(p).read()
+                if '"tor":true' in t:
+                    t = re.sub(r'"c":"[A-Z]*"', '"c":"%s"' % cc, t, count=1)
+                    t = re.sub(r'"ci":"Uscita Tor: [^"]*"', '"ci":"Uscita Tor: %s"' % label, t, count=1)
+                    open(p, "w").write(t)
+            except OSError:
+                pass
+        # riavvio: i nuovi percorsi usano subito il paese scelto
+        if os.path.isdir("/run/systemd/system"):
+            subprocess.run(["systemctl", "restart", "tor@default"], check=False)
+        else:
+            subprocess.run(["pkill", "-x", "tor"], check=False)
+            time.sleep(1)
+            os.makedirs("/run/tor", exist_ok=True)
+            subprocess.run(["chown", "debian-tor:debian-tor", "/run/tor"], check=False)
+            subprocess.run(["tor", "--defaults-torrc", "/usr/share/tor/tor-service-defaults-torrc", "-f", TORRC, "--RunAsDaemon", "1"], check=False)
+
+
+def exit_countries():
+    if _cache["data"] and time.time() - _cache["t"] < 6 * 3600:
+        return _cache["data"]
+    url = "https://onionoo.torproject.org/details?flag=Exit&running=true&fields=country"
+    req = urllib.request.Request(url, headers={"User-Agent": "Varco"})
+    data = json.load(urllib.request.urlopen(req, timeout=40))
+    counts = {}
+    for r in data.get("relays", []):
+        c = (r.get("country") or "").upper()
+        if len(c) == 2:
+            counts[c] = counts.get(c, 0) + 1
+    _cache.update(t=time.time(), data=counts)
+    return counts
+
+
+class H(BaseHTTPRequestHandler):
+    def _send(self, code, obj):
+        b = json.dumps(obj).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(b)))
+        self.end_headers()
+        self.wfile.write(b)
+
+    def log_message(self, *a):
+        pass  # nessun registro
+
+    def do_GET(self):
+        u = urlparse(self.path)
+        if u.path == "/tor":
+            running = subprocess.run(["pgrep", "-x", "tor"], capture_output=True).returncode == 0
+            return self._send(200, {"exit": current_exit(), "running": running})
+        if u.path == "/tor/countries":
+            try:
+                return self._send(200, {"countries": exit_countries()})
+            except Exception as e:
+                return self._send(502, {"error": "elenco dei nodi Tor non disponibile: %s" % e})
+        self._send(404, {"error": "sconosciuto"})
+
+    def do_POST(self):
+        u = urlparse(self.path)
+        if u.path != "/tor":
+            return self._send(404, {"error": "sconosciuto"})
+        cc = (parse_qs(u.query).get("exit") or [""])[0].upper()
+        if cc == "AUTO":
+            cc = ""
+        if cc and not re.fullmatch(r"[A-Z]{2}", cc):
+            return self._send(400, {"error": "paese non valido"})
+        set_exit(cc)
+        self._send(200, {"exit": cc})
+
+
+def main():
+    addrs = sys.argv[1:] or ["10.66.66.1", "10.67.67.1"]
+    servers = []
+    for a in addrs:
+        for _ in range(30):  # l'interfaccia WireGuard può arrivare qualche secondo dopo
+            try:
+                s = ThreadingHTTPServer((a, PORT), H)
+                servers.append(s)
+                break
+            except OSError:
+                time.sleep(2)
+    if not servers:
+        sys.exit("nessun indirizzo disponibile")
+    for s in servers[1:]:
+        threading.Thread(target=s.serve_forever, daemon=True).start()
+    servers[0].serve_forever()
+
+
+if __name__ == "__main__":
+    main()
+PY
+  chmod 0755 /usr/local/lib/varco/varco-ctl.py
+  if has_systemd; then
+    cat >/etc/systemd/system/varco-ctl.service <<EOF
+[Unit]
+Description=Varco - controllo dall'app (solo dentro i tunnel WireGuard)
+After=wg-quick@$WG_IF.service wg-quick@$WGT_IF.service
+Wants=wg-quick@$WG_IF.service wg-quick@$WGT_IF.service
+
+[Service]
+ExecStart=/usr/bin/python3 /usr/local/lib/varco/varco-ctl.py $WG_NET4.1 $WGT_NET4.1
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
+EOF
+    systemctl daemon-reload
+    svc_restart varco-ctl
+  else
+    pkill -f varco-ctl.py 2>/dev/null || true
+    nohup python3 /usr/local/lib/varco/varco-ctl.py "$WG_NET4.1" "$WGT_NET4.1" >/dev/null 2>&1 &
+  fi
+  ok "Controllo dall'app attivo (paese di uscita Tor scelto dal telefono o dal PC)"
+}
+
 # ----------------------------------------------------------------------------- firewall
 open_firewall() {
   if command -v ufw >/dev/null && grep -q "Status: active" <<<"$(ufw status 2>/dev/null)"; then
@@ -523,7 +703,7 @@ summary() {
     echo "Per un altro dispositivo:  sudo bash $0 --add-client telefono"
     [[ $WITH_TOR -eq 1 ]] && echo "Profilo Tor in più:        sudo bash $0 --add-tor-client telefono-tor"
   fi
-  [[ $WITH_TOR -eq 1 ]] && echo "Cambiare paese di uscita di Tor: sudo bash $0 --tor-exit DE   (oppure --tor-exit auto)"
+  [[ $WITH_TOR -eq 1 ]] && echo "Il paese di uscita di Tor si sceglie dall'app Varco (o qui: sudo bash $0 --tor-exit DE)"
   echo
   echo "Per rivedere tutto:        sudo bash $0 --show"
   local ports="TCP 80, TCP $PROXY_PORT"
@@ -547,11 +727,13 @@ uninstall() {
   if has_systemd; then
     systemctl disable --now "wg-quick@$WG_IF" 2>/dev/null || true
     systemctl disable --now "wg-quick@$WGT_IF" 2>/dev/null || true
+    systemctl disable --now varco-ctl 2>/dev/null || true
+    rm -f /etc/systemd/system/varco-ctl.service
     rm -rf /etc/systemd/system/tor@default.service.d/varco.conf
     systemctl disable --now squid 2>/dev/null || true
   fi
   [[ -f /etc/squid/squid.conf.orig ]] && mv /etc/squid/squid.conf.orig /etc/squid/squid.conf
-  rm -rf "$SQUID_DIR" "$VARCO_DIR" /etc/sysctl.d/99-varco.conf /etc/letsencrypt/renewal-hooks/deploy/varco.sh
+  rm -rf "$SQUID_DIR" "$VARCO_DIR" /usr/local/lib/varco /etc/sysctl.d/99-varco.conf /etc/letsencrypt/renewal-hooks/deploy/varco.sh
   rm -f "$WG_DIR/$WG_IF.conf" "$WG_DIR/$WGT_IF.conf" "$WG_DIR/peers.conf" "$WG_DIR/peers-tor.conf" "$WG_DIR/server.key" "$WG_DIR/server.pub"
   if [[ -f /etc/tor/torrc ]]; then
     awk '/^## >>> Varco/{skip=1} !skip{print} /^## <<< Varco/{skip=0}' /etc/tor/torrc >/etc/tor/torrc.new && mv /etc/tor/torrc.new /etc/tor/torrc
@@ -608,5 +790,6 @@ open_firewall
 obtain_cert
 setup_wireguard
 setup_tor
+setup_ctl
 setup_proxy
 summary
