@@ -106,6 +106,9 @@ fun HomeScreen(
             },
             fontSize = 22.sp, fontWeight = FontWeight.Bold, modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center,
         )
+        st.progress?.let {
+            Text(it, color = VarcoColors.Accent, fontSize = 13.sp, modifier = Modifier.fillMaxWidth().padding(top = 4.dp), textAlign = TextAlign.Center)
+        }
         Text(
             ipLine(st), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp,
             modifier = Modifier.fillMaxWidth().padding(top = 4.dp), textAlign = TextAlign.Center,
@@ -316,6 +319,7 @@ fun ServersScreen(
     onSelect: (String) -> Unit, onScan: () -> Unit, onFile: () -> Unit, onPaste: (String) -> Unit,
     onRename: (String, String, String, String?, String?) -> Unit, onDelete: (String) -> Unit,
     onGate: (GateServer, List<GateServer>) -> Unit, editRequest: String?, onEditHandled: () -> Unit,
+    onCloud: (CloudRegion) -> Unit,
 ) {
     var addMenu by remember { mutableStateOf(false) }
     var pasteDialog by remember { mutableStateOf(false) }
@@ -346,8 +350,11 @@ fun ServersScreen(
         Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Chip("I miei server", selected = tab == 0) { tab = 0 }
             Chip("Gratuiti nel mondo", selected = tab == 1) { tab = 1 }
+            Chip("A ore", selected = tab == 2) { tab = 2 }
         }
-        if (tab == 1) {
+        if (tab == 2) {
+            CloudTab(onCloud)
+        } else if (tab == 1) {
             GateList(onGate)
         } else if (st.servers.isEmpty()) {
             Column(Modifier.fillMaxWidth().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -516,6 +523,97 @@ private fun GateList(onPick: (GateServer, List<GateServer>) -> Unit) {
                 }
             }
         }
+    }
+}
+
+// ======================================================================= SERVER A ORE
+@Composable
+private fun CloudTab(onPick: (CloudRegion) -> Unit) {
+    val ctx = LocalContext.current
+    var key by remember { mutableStateOf(Vpn.store.vultrKey ?: "") }
+    var saved by remember { mutableStateOf(Vpn.store.vultrKey != null) }
+    var reload by remember { mutableStateOf(0) }
+    var confirm by remember { mutableStateOf<CloudRegion?>(null) }
+    var filter by remember { mutableStateOf("") }
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 4.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Notice("Un server tutto tuo nel paese che scegli, creato in circa 2 minuti e cancellato quando ti scolleghi. " +
+            "Paghi solo il tempo di uso direttamente a Vultr (circa 1 centesimo all'ora). Indirizzo nuovo ogni volta e non condiviso.",
+            VarcoColors.Accent) {}
+        if (!saved) {
+            Card {
+                Text("Prima volta (5 minuti)", fontWeight = FontWeight.SemiBold)
+                Text("1. Crea un account su vultr.com e aggiungi un metodo di pagamento.\n" +
+                    "2. In Vultr apri Account → API, tocca \"Enable API\" e in \"Access Control\" consenti tutti gli IPv4.\n" +
+                    "3. Copia la chiave API e incollala qui sotto.", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Spacer(Modifier.height(6.dp))
+                OutlinedTextField(key, { key = it.trim() }, label = { Text("Chiave API di Vultr") }, singleLine = true, modifier = Modifier.fillMaxWidth(),
+                    visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation())
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = { Vpn.store.vultrKey = key; saved = key.isNotBlank(); reload++ }, enabled = key.length > 10) { Text("Salva") }
+                    OutlinedButton(onClick = {
+                        runCatching { ctx.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse("https://my.vultr.com/settings/#settingsapi"))) }
+                    }) { Text("Apri Vultr") }
+                }
+            }
+            return@Column
+        }
+        val regions by produceState<Result<List<CloudRegion>>?>(null, reload) { value = null; value = runCatching { Vpn.vultr()!!.regions() } }
+        val running by produceState<List<Pair<String, String>>>(emptyList(), reload) { value = runCatching { Vpn.vultr()!!.running() }.getOrDefault(emptyList()) }
+        val mine = Vpn.store.servers.map { it.cloudId }.filter { it.isNotBlank() }.toSet()
+        val orphans = running.filter { it.first !in mine }
+        if (orphans.isNotEmpty()) {
+            Notice("Hai ${orphans.size} server Varco ancora accesi su Vultr (costano finché esistono).", VarcoColors.Pause) {
+                TextButton(onClick = { scope.launch { orphans.forEach { runCatching { Vpn.vultr()?.delete(it.first) } }; reload++ } }) { Text("Cancella") }
+            }
+        }
+        OutlinedTextField(filter, { filter = it }, placeholder = { Text("Cerca paese o città") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        val r = regions
+        when {
+            r == null -> Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+            r.isFailure -> {
+                Text(r.exceptionOrNull()?.message ?: "Errore", color = VarcoColors.Err, fontSize = 13.sp)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = { reload++ }) { Text("Riprova") }
+                    TextButton(onClick = { Vpn.store.vultrKey = null; saved = false; key = "" }) { Text("Cambia chiave") }
+                }
+            }
+            else -> {
+                val list = r.getOrDefault(emptyList()).filter {
+                    filter.isBlank() || it.city.contains(filter, true) || countryName(it.country).contains(filter, true)
+                }
+                for (reg in list) {
+                    Surface(shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.surface,
+                        modifier = Modifier.fillMaxWidth().border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(12.dp)).clickable { confirm = reg }) {
+                        Row(Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text(flagOf(reg.country), fontSize = 22.sp)
+                            Spacer(Modifier.width(12.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(reg.city, fontWeight = FontWeight.SemiBold)
+                                Text(countryName(reg.country), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            Text("≈ ${"%.3f".format(reg.hourlyUsd)} $/ora", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                }
+                TextButton(onClick = { Vpn.store.vultrKey = null; saved = false; key = "" }) { Text("Rimuovi la chiave Vultr da questo telefono") }
+            }
+        }
+    }
+    confirm?.let { reg ->
+        AlertDialog(
+            onDismissRequest = { confirm = null },
+            title = { Text("Server a ${reg.city}?") },
+            text = {
+                Text("Varco crea un server tuo a ${reg.city} (${countryName(reg.country)}) e ti collega. " +
+                    "Costo circa ${"%.3f".format(reg.hourlyUsd)} $ all'ora (massimo ${"%.0f".format(reg.monthlyUsd)} $ al mese), addebitato da Vultr. " +
+                    "Il server viene cancellato quando ti scolleghi o scegli un altro server.")
+            },
+            confirmButton = { TextButton(onClick = { confirm = null; onPick(reg) }) { Text("Crea e collega") } },
+            dismissButton = { TextButton(onClick = { confirm = null }) { Text("Annulla") } },
+        )
     }
 }
 

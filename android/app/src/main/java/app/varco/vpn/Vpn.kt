@@ -37,6 +37,7 @@ data class VpnState(
     val checkingIp: Boolean = false,
     val adblock: Boolean = true,
     val excludedApps: Set<String> = emptySet(),
+    val progress: String? = null, // passo in corso (es. creazione di un server a ore)
 )
 
 /** Cuore dell'app: accende, spegne e mette in pausa il tunnel WireGuard. */
@@ -90,6 +91,7 @@ object Vpn {
         store = Store(app)
         GoBackend.setAlwaysOnCallback { scope.launch { connect() } }
         publish()
+        if (!store.wantConnected) scope.launch { cleanupCloud() }
         // Se ero in pausa e l'app è stata chiusa, la pausa riparte (o è già scaduta).
         if (store.wantConnected && store.pausedUntil > System.currentTimeMillis()) {
             _state.update { it.copy(status = Status.PAUSED) }
@@ -233,6 +235,7 @@ object Vpn {
             _state.update { it.copy(status = Status.ON) }
             updateTile()
             verify()
+            if (store.servers.any { it.source == SOURCE_CLOUD && it.id != server.id }) scope.launch { cleanupCloud(server.id) }
             null
         } catch (e: Exception) {
             store.wantConnected = false
@@ -253,6 +256,7 @@ object Vpn {
         PauseService.stop(app)
         updateTile()
         refreshIp()
+        scope.launch { cleanupCloud() } // i server a ore si cancellano quando ti scolleghi
     }
 
     /** Pausa: spegne il tunnel e lo riaccende da solo dopo [minutes] minuti. */
@@ -364,6 +368,9 @@ object Vpn {
     }
 
     fun deleteServer(id: String) {
+        store.servers.find { it.id == id && it.source == SOURCE_CLOUD }?.let { c ->
+            scope.launch { runCatching { vultr()?.delete(c.cloudId) } }
+        }
         val wasSelected = store.selectedId == id
         store.servers = store.servers.filter { it.id != id }
         if (wasSelected) {
@@ -416,6 +423,68 @@ object Vpn {
         } catch (e: Exception) {
             "Il server non ha risposto: ${e.message ?: "errore"}. Rilancia una volta install.sh sul server per attivare questa funzione."
         }
+    }
+
+    // ---------- server a ore (Vultr) ----------
+    /** Indirizzo dell'API: modificabile solo dai test automatici. */
+    @Volatile var cloudBase: String = "https://api.vultr.com"
+    private const val SOURCE_CLOUD = "cloud"
+
+    fun vultr(): VultrClient? = store.vultrKey?.let { VultrClient(it, cloudBase) }
+
+    private fun progress(msg: String?) = _state.update { it.copy(progress = msg) }
+
+    /**
+     * Crea un server nel paese scelto, aspetta che sia pronto e si collega.
+     * Il server viene cancellato quando ti scolleghi (o scegli un altro server).
+     */
+    suspend fun startCloud(region: CloudRegion): String? {
+        val api = vultr() ?: return "Inserisci prima la chiave API di Vultr"
+        if (VpnService.prepare(app) != null) return "Serve il permesso VPN: tocca prima Connetti"
+        disconnect()
+        _state.update { it.copy(status = Status.CONNECTING, error = null, ip = null) }
+        progress("Creo il tuo server a ${region.city}…")
+        var start: CloudStart? = null
+        try {
+            start = api.create(region, if (store.adblock) ADBLOCK_DNS else DEFAULT_DNS)
+            var ip: String? = null
+            val t0 = System.currentTimeMillis()
+            while (System.currentTimeMillis() - t0 < 6 * 60_000) {
+                if (ip == null) {
+                    ip = runCatching { api.ip(start.id) }.getOrNull()
+                    progress(if (ip == null) "Il server di ${region.city} si sta accendendo…" else "Il server si configura (circa un minuto)…")
+                } else if (api.ready(ip)) break
+                delay(3000)
+            }
+            if (ip == null || !api.ready(ip)) throw IllegalStateException("Il server non si è avviato in tempo")
+            val s = Server.parse(start.profile(ip, region), region.city).copy(source = SOURCE_CLOUD, cloudId = start.id)
+            store.servers = store.servers + s
+            store.selectedId = s.id
+            publish()
+            progress("Collegamento…")
+            val err = connect()
+            progress(null)
+            return err
+        } catch (e: Exception) {
+            progress(null)
+            start?.let { st -> runCatching { api.delete(st.id) } } // niente server orfani a pagamento
+            val msg = e.message ?: "errore"
+            _state.update { it.copy(status = Status.OFF, error = "Server a ore non creato: $msg") }
+            return msg
+        }
+    }
+
+    /** Cancella i server a ore che non servono più (tutti tranne [keepId]). */
+    private suspend fun cleanupCloud(keepId: String? = null) {
+        val old = store.servers.filter { it.source == SOURCE_CLOUD && it.id != keepId }
+        if (old.isEmpty()) return
+        val api = vultr()
+        for (s in old) {
+            val ok = api != null && s.cloudId.isNotBlank() && runCatching { api.delete(s.cloudId) }.isSuccess
+            if (ok || api == null) store.servers = store.servers.filter { it.id != s.id }
+        }
+        if (store.servers.none { it.id == store.selectedId }) store.selectedId = store.servers.firstOrNull()?.id
+        publish()
     }
 
     fun updateTile() {

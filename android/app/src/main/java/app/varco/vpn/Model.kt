@@ -19,7 +19,8 @@ data class Server(
     val kind: String = KIND_WG, // "wg" (WireGuard) o "ovpn" (OpenVPN)
     val user: String = "",      // solo OpenVPN, facoltativi
     val pass: String = "",
-    val source: String = "",    // "vpngate" per i server gratuiti
+    val source: String = "",    // "vpngate" per i server gratuiti, "cloud" per i server a ore
+    val cloudId: String = "",   // id del server a ore presso Vultr
 ) {
     val isOpenVpn: Boolean get() = kind == KIND_OVPN
 
@@ -33,7 +34,7 @@ data class Server(
         else Regex("""(?im)^\s*Endpoint\s*=\s*\[?([^\]\s]+?)\]?:\d+\s*$""").find(config)?.groupValues?.get(1)
 
     fun toJson() = JSONObject().put("id", id).put("name", name).put("country", country).put("city", city).put("config", config)
-        .put("tor", tor).put("kind", kind).put("user", user).put("pass", pass).put("source", source)
+        .put("tor", tor).put("kind", kind).put("user", user).put("pass", pass).put("source", source).put("cloudId", cloudId)
 
     /** Gruppo nell'elenco: i profili Tor stanno insieme, gli altri per paese. */
     val groupKey: String get() = if (tor) "~TOR" else country
@@ -43,7 +44,7 @@ data class Server(
         fun fromJson(o: JSONObject) = Server(
             o.getString("id"), o.optString("name"), o.optString("country"), o.optString("city"), o.getString("config"),
             o.optBoolean("tor", false), o.optString("kind", KIND_WG).ifBlank { KIND_WG },
-            o.optString("user"), o.optString("pass"), o.optString("source"),
+            o.optString("user"), o.optString("pass"), o.optString("source"), o.optString("cloudId"),
         )
 
         const val KIND_WG = "wg"
@@ -127,6 +128,11 @@ class Store(ctx: Context) {
     var pausedUntil: Long
         get() = p.getLong("paused", 0L)
         set(v) = p.edit().putLong("paused", v).apply()
+
+    /** Chiave API di Vultr per i server a ore (solo su questo telefono). */
+    var vultrKey: String?
+        get() = p.getString("vultr", null)?.takeIf { it.isNotBlank() }
+        set(v) = p.edit().putString("vultr", v).apply()
 
     fun selected(): Server? = servers.let { list -> list.find { it.id == selectedId } ?: list.firstOrNull() }
 }
