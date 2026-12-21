@@ -388,6 +388,36 @@ object Vpn {
         if (_state.value.status == Status.ON || _state.value.status == Status.ERROR) scope.launch { connect() }
     }
 
+    // ---------- Tor sopra la VPN: paese di uscita scelto dall'app ----------
+    suspend fun torExit(): String? = runCatching {
+        Net.panel(store.selected()?.panelGateway ?: return null, "/tor").optString("exit")
+    }.getOrNull()
+
+    suspend fun torCountries(): Map<String, Int> {
+        val o = Net.panel(store.selected()?.panelGateway ?: throw IllegalStateException("nessun server"), "/tor/countries")
+            .getJSONObject("countries")
+        return o.keys().asSequence().associateWith { o.getInt(it) }
+    }
+
+    /** Cambia il paese di uscita di Tor sul proprio server; poi verifica il nuovo indirizzo. */
+    suspend fun setTorExit(cc: String): String? {
+        val s = store.selected() ?: return "Nessun server"
+        val gw = s.panelGateway ?: return "Questo profilo non ha il pannello del server"
+        return try {
+            Net.panel(gw, "/tor?exit=${if (cc.isBlank()) "auto" else cc}", post = true)
+            store.servers = store.servers.map {
+                if (it.id == s.id) it.copy(country = cc, city = "Uscita Tor: ${if (cc.isBlank()) "automatica" else countryName(cc)}") else it
+            }
+            publish()
+            _state.update { it.copy(ip = null, checkingIp = true) }
+            delay(6000) // Tor costruisce i nuovi percorsi
+            verify()
+            null
+        } catch (e: Exception) {
+            "Il server non ha risposto: ${e.message ?: "errore"}. Rilancia una volta install.sh sul server per attivare questa funzione."
+        }
+    }
+
     fun updateTile() {
         runCatching { TileService.requestListeningState(app, ComponentName(app, VarcoTileService::class.java)) }
     }

@@ -22,6 +22,10 @@ data class Server(
     val source: String = "",    // "vpngate" per i server gratuiti
 ) {
     val isOpenVpn: Boolean get() = kind == KIND_OVPN
+
+    /** Indirizzo del pannello del server dentro il tunnel (es. 10.67.67.2 -> 10.67.67.1). */
+    val panelGateway: String?
+        get() = Regex("""(?im)^\s*Address\s*=\s*(\d+\.\d+\.\d+)\.\d+""").find(config)?.groupValues?.get(1)?.let { "$it.1" }
     val needsAuth: Boolean get() = isOpenVpn && OvpnConfig.needsAuth(config)
 
     val endpointHost: String?

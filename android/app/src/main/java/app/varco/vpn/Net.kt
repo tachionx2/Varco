@@ -55,6 +55,24 @@ object Net {
         }.getOrNull()
     }
 
+    /** Pannello del proprio server (solo dentro il tunnel): GET o POST, risposta JSON. */
+    suspend fun panel(gateway: String, path: String, post: Boolean = false, timeoutMs: Int = 60_000): JSONObject =
+        withContext(Dispatchers.IO) {
+            val c = URL("http://$gateway:8077$path").openConnection() as HttpURLConnection
+            c.connectTimeout = 8000
+            c.readTimeout = timeoutMs
+            c.useCaches = false
+            if (post) { c.requestMethod = "POST"; c.doOutput = true; c.outputStream.close() }
+            try {
+                val body = (if (c.responseCode in 200..299) c.inputStream else c.errorStream)?.bufferedReader()?.use { it.readText() } ?: "{}"
+                val o = JSONObject(body)
+                if (c.responseCode !in 200..299) throw java.io.IOException(o.optString("error", "HTTP ${c.responseCode}"))
+                o
+            } finally {
+                c.disconnect()
+            }
+        }
+
     /** Paese e città di un server (per i profili che non li indicano). */
     suspend fun locate(host: String): Pair<String, String>? = withContext(Dispatchers.IO) {
         runCatching {

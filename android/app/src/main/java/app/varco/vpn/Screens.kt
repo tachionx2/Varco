@@ -77,6 +77,7 @@ import androidx.compose.ui.unit.sp
 import androidx.core.graphics.drawable.toBitmap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 // ======================================================================= HOME
@@ -141,6 +142,11 @@ fun HomeScreen(
             }
         }
         Spacer(Modifier.height(12.dp))
+
+        if (st.server?.tor == true && (st.status == Status.ON || st.status == Status.ERROR)) {
+            TorExitCard(st)
+            Spacer(Modifier.height(12.dp))
+        }
 
         if (st.status == Status.PAUSED) {
             Card {
@@ -243,6 +249,64 @@ private fun CustomPauseDialog(onDismiss: () -> Unit, onPause: (Int) -> Unit) {
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Annulla") } },
     )
+}
+
+@Composable
+private fun TorExitCard(st: VpnState) {
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    var open by remember { mutableStateOf(false) }
+    var busy by remember { mutableStateOf(false) }
+    var err by remember { mutableStateOf<String?>(null) }
+    val cc = st.server?.country ?: ""
+    Card(onClick = { open = true }) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("🧅", fontSize = 22.sp)
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text("Paese di uscita di Tor", fontWeight = FontWeight.SemiBold)
+                Text(if (busy) "Cambio in corso…" else if (cc.isBlank()) "🌐 Automatico (il più veloce)" else "${flagOf(cc)} ${countryName(cc)}",
+                    fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Text("›", fontSize = 24.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        err?.let { Text(it, fontSize = 12.sp, color = VarcoColors.Err) }
+    }
+    if (open) {
+        val countries by produceState<Result<Map<String, Int>>?>(null) { value = runCatching { Vpn.torCountries() } }
+        AlertDialog(
+            onDismissRequest = { open = false },
+            title = { Text("Esci da Tor in…") },
+            text = {
+                val r = countries
+                when {
+                    r == null -> Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+                    r.isFailure -> Text("Non riesco a leggere l'elenco dal tuo server: ${r.exceptionOrNull()?.message}. " +
+                        "Rilancia una volta install.sh sul server per attivare questa funzione.", fontSize = 13.sp)
+                    else -> {
+                        val list = r.getOrDefault(emptyMap()).entries.sortedBy { countryName(it.key) }
+                        LazyColumn(Modifier.height(380.dp)) {
+                            item {
+                                Text("🌐  Automatico (il più veloce)", modifier = Modifier.fillMaxWidth().clickable {
+                                    open = false; busy = true
+                                    scope.launch { err = Vpn.setTorExit(""); busy = false }
+                                }.padding(vertical = 12.dp))
+                            }
+                            items(list, key = { it.key }) { (code, n) ->
+                                Row(Modifier.fillMaxWidth().clickable {
+                                    open = false; busy = true
+                                    scope.launch { err = Vpn.setTorExit(code); busy = false }
+                                }.padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Text("${flagOf(code)}  ${countryName(code)}", modifier = Modifier.weight(1f))
+                                    Text("$n nodi", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { open = false }) { Text("Chiudi") } },
+        )
+    }
 }
 
 // ======================================================================= SERVER

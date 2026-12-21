@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- HTTP in chiaro permesso SOLO verso il pannello del proprio server, raggiungibile dentro il tunnel cifrato -->
+<network-security-config>
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">10.66.66.1</domain>
+        <domain includeSubdomains="false">10.67.67.1</domain>
+    </domain-config>
+</network-security-config>
