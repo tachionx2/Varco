@@ -6,7 +6,7 @@
 
 - **App desktop** per Windows, macOS e Linux (VPN completa con WireGuard e OpenVPN, server gratuiti VPN Gate, server a ore, Tor sopra la VPN con scelta del paese di uscita, icona nell'area di notifica)
 
-In arrivo: Tor da solo (senza server) nelle app, AnyConnect, iOS e Safari.
+In arrivo: Tor da solo anche sul PC (su Android c'è già), AnyConnect, iOS e Safari.
 Come controllare che tutto funzioni: [docs/COME-VERIFICARE.md](docs/COME-VERIFICARE.md).
 
 ```
@@ -63,9 +63,11 @@ Funzioni:
 - importazione da QR, file `.conf` o testo: funziona anche con i profili WireGuard dell'ufficio o dell'università
 - **OpenVPN integrato**: profili `.ovpn` del lavoro o dell'università, con nome utente e password facoltativi
 - **Server gratuiti nel mondo** (rete VPN Gate): elenco per paese con ping e velocità; se un server è pieno, Varco ne prova da solo un altro dello stesso paese
-- **Tor sopra la VPN**: i profili "· Tor" creati da `install.sh` compaiono nel gruppo 🧅
+- **Tor sopra la VPN**: i profili "· Tor" creati da `install.sh` compaiono nel gruppo 🧅, con la scelta del paese di uscita
+- **Tor da solo** (nessun server): in "Gratuiti nel mondo" → 🧅 *Tor · anonimato gratuito*. Tor gira dentro Varco e tutto il traffico del telefono passa dalla rete Tor; i nomi dei siti li risolve Tor, UDP è bloccato (niente fughe), pubblicità bloccata e pausa funzionano anche qui, e il paese di uscita si sceglie dall'app
+- **Server a ore**: un server tuo nella città che scegli (anche Milano), circa 0,7 centesimi di dollaro l'ora, cancellato quando ti scolleghi
 
-OpenVPN 2.6 è incluso come programma separato e non modificato (licenza GPLv2), compilato da `android/openvpn/build.sh`. Il codice di Varco resta proprietario.
+OpenVPN 2.6 è incluso come programma separato e non modificato (licenza GPLv2), compilato da `android/openvpn/build.sh`. Tor è la versione per Android del Guardian Project (BSD); tun2socks è hev-socks5-tunnel (MIT), compilato da `android/tun2socks/build.sh`. Il codice di Varco resta proprietario.
 
 La firma dell'APK è una chiave di prova (`android/keystore/varco-test.jks`), adatta all'installazione manuale. Prima di pubblicare sul Play Store va creata una chiave privata, da tenere fuori dal repository.
 
