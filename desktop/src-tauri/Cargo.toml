@@ -1,6 +1,6 @@
 [package]
 name = "varco"
-version = "0.1.0"
+version = "0.2.0"
 description = "Varco VPN"
 edition = "2021"
 license = "Proprietary"
