@@ -23,6 +23,7 @@
       </button>
       <div id="state-label" class="state-label">Non protetto</div>
       <div id="ip-line" class="ip-line">&nbsp;</div>
+      <div id="progress" class="progress" hidden></div>
     </section>
 
     <section id="error-box" class="notice error" hidden>
@@ -32,9 +33,18 @@
 
     <button id="location" class="card location">
       <span id="loc-flag" class="flag">🌐</span>
-      <span class="loc-text"><span id="loc-name" class="loc-name">Aggiungi il tuo primo server</span><span id="loc-sub" class="loc-sub">Incolla il profilo del tuo server</span></span>
+      <span class="loc-text"><span id="loc-name" class="loc-name">Scegli un server</span><span id="loc-sub" class="loc-sub">Gratuiti, a ore o il tuo</span></span>
       <span class="chev" aria-hidden="true">›</span>
     </button>
+
+    <section id="tor-box" class="card" hidden>
+      <div class="label">Paese di uscita di Tor</div>
+      <div class="row gap">
+        <select id="tor-cc" aria-label="Paese di uscita Tor" style="flex:1"><option value="">Automatico (più veloce)</option></select>
+        <button class="btn small" id="tor-go">Cambia</button>
+      </div>
+      <div id="tor-msg" class="msg"></div>
+    </section>
 
     <section id="pause-box" class="card" hidden>
       <div id="pause-active" class="row between" hidden>
@@ -73,8 +83,15 @@
       <div class="title">Posizione</div>
       <button class="icon-btn" id="list-add" title="Aggiungi server" aria-label="Aggiungi server">+</button>
     </header>
+    <div class="tabs" role="tablist">
+      <button class="tab sel" data-tab="mine" role="tab">I miei</button>
+      <button class="tab" data-tab="free" role="tab">Gratuiti</button>
+      <button class="tab" data-tab="cloud" role="tab">A ore</button>
+    </div>
     <input id="search" class="search" type="search" placeholder="Cerca paese o città" autocomplete="off">
     <div id="server-list" class="list"></div>
+    <div id="free-list" class="list" hidden></div>
+    <div id="cloud-list" class="list" hidden></div>
   </main>
 
   <main id="view-add" class="view" hidden>
@@ -83,9 +100,9 @@
       <div class="title">Aggiungi server</div>
       <span class="icon-btn"></span>
     </header>
-    <p class="muted">Usa il profilo WireGuard creato dallo script del tuo server (file <b>.conf</b>), oppure quello del lavoro o dell'università.</p>
-    <label class="drop" id="drop">Trascina qui il file .conf oppure clicca per sceglierlo<input type="file" id="file" accept=".conf,text/plain" hidden></label>
-    <textarea id="code" rows="8" placeholder="…oppure incolla qui il testo del profilo: [Interface] …" spellcheck="false"></textarea>
+    <p class="muted">Usa il profilo creato dallo script del tuo server, oppure quello del lavoro o dell'università: WireGuard (<b>.conf</b>) oppure OpenVPN (<b>.ovpn</b>). Nome utente e password, se servono, li inserisci dopo con ✎.</p>
+    <label class="drop" id="drop">Trascina qui il file .conf o .ovpn oppure clicca per sceglierlo<input type="file" id="file" accept=".conf,.ovpn,text/plain" hidden></label>
+    <textarea id="code" rows="8" placeholder="…oppure incolla qui il testo del profilo" spellcheck="false"></textarea>
     <div id="add-msg" class="msg"></div>
     <button class="btn wide" id="add-go">Aggiungi</button>
   </main>

@@ -1,9 +1,12 @@
 // Varco per Windows, macOS e Linux.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod cloud;
 mod core;
 mod engine;
 mod net;
+mod ovpn;
+mod vpngate;
 
 use crate::core::{build_config, data_file, now_ms, parse_server, Settings};
 use serde::Serialize;
@@ -16,7 +19,10 @@ use std::time::Duration;
 pub enum Status { Off, Connecting, On, Paused, Error }
 
 #[derive(Clone, Serialize)]
-pub struct ServerView { id: String, name: String, country: String, city: String, host: String, tor: bool }
+pub struct ServerView {
+    id: String, name: String, country: String, city: String, host: String, tor: bool,
+    kind: String, source: String, needs_auth: bool, user: String, has_pass: bool, panel: bool,
+}
 
 #[derive(Clone, Serialize)]
 pub struct UiState {
@@ -30,6 +36,9 @@ pub struct UiState {
     paused_until: u64,
     engine_problem: Option<String>,
     os: &'static str,
+    /// passo in corso per i server a ore o i tentativi sui server gratuiti
+    progress: Option<String>,
+    has_vultr_key: bool,
 }
 
 struct Inner {
@@ -40,6 +49,10 @@ struct Inner {
     ip: Option<net::IpInfo>,
     checking: bool,
     verify_gen: u64,
+    progress: Option<String>,
+    gates: Vec<vpngate::Gate>,
+    regions: Vec<cloud::Region>,
+    dir: PathBuf,
 }
 
 #[derive(Clone)]
@@ -51,6 +64,7 @@ static NOTIFY: OnceLock<Notify> = OnceLock::new();
 impl Ctrl {
     pub fn new(dir: PathBuf) -> Ctrl {
         let path = data_file(&dir);
+        let data_dir = dir.clone();
         let settings = Settings::load(&path);
         let status = if settings.want_connected && settings.paused_until > now_ms() {
             Status::Paused
@@ -60,7 +74,10 @@ impl Ctrl {
             Status::Off
         };
         let c = Ctrl(
-            Arc::new(Mutex::new(Inner { settings, path, status, error: None, ip: None, checking: false, verify_gen: 0 })),
+            Arc::new(Mutex::new(Inner {
+                settings, path, status, error: None, ip: None, checking: false, verify_gen: 0,
+                progress: None, gates: vec![], regions: vec![], dir: data_dir,
+            })),
             Arc::new(Mutex::new(())),
         );
         c.start_ticker();
@@ -86,12 +103,23 @@ impl Ctrl {
                 id: s.id.clone(), name: s.name.clone(), country: s.country.clone(), city: s.city.clone(),
                 host: crate::core::endpoint_host(&s.config).unwrap_or_default(),
                 tor: s.tor,
+                kind: if s.is_ovpn() { "ovpn".into() } else { "wg".into() },
+                source: s.source.clone(),
+                needs_auth: s.needs_auth(),
+                user: s.user.clone(),
+                has_pass: !s.pass.is_empty(),
+                panel: !s.is_ovpn() && s.source.is_empty() && s.panel_gateway().is_some(),
             }).collect(),
             selected: i.settings.selected_server().map(|s| s.id.clone()),
             adblock: i.settings.adblock,
             paused_until: i.settings.paused_until,
-            engine_problem: engine::check().err(),
+            engine_problem: match i.settings.selected_server() {
+                Some(s) if s.is_ovpn() => engine::check_ovpn().err(),
+                _ => engine::check().err(),
+            },
             os: std::env::consts::OS,
+            progress: i.progress.clone(),
+            has_vultr_key: !i.settings.vultr_key.is_empty(),
         })
     }
 
@@ -102,13 +130,18 @@ impl Ctrl {
     // ------------------------------------------------------------ azioni
     pub fn connect(&self) -> Result<(), String> {
         let _op = self.1.lock().unwrap_or_else(|e| e.into_inner());
-        engine::check()?;
-        let (conf, has) = self.with(|i| {
-            let s = i.settings.selected_server().cloned();
-            (s.as_ref().map(|s| build_config(s, i.settings.adblock)), s.is_some())
-        });
-        if !has {
-            return Err("Aggiungi prima un server".into());
+        let (srv, adblock) = self.with(|i| (i.settings.selected_server().cloned(), i.settings.adblock));
+        let Some(srv) = srv else { return Err("Aggiungi prima un server".into()) };
+        if srv.is_ovpn() {
+            engine::check_ovpn()?;
+            if srv.needs_auth() && srv.user.is_empty() {
+                let msg = "Questo server chiede nome utente e password: aprilo dall'elenco con ✎ e inseriscili.".to_string();
+                self.with(|i| { i.error = Some(msg.clone()); i.status = Status::Off; });
+                self.notify();
+                return Err(msg);
+            }
+        } else {
+            engine::check()?;
         }
         self.with(|i| {
             i.status = Status::Connecting;
@@ -119,7 +152,13 @@ impl Ctrl {
         });
         self.save();
         self.notify();
-        match engine::up(&conf.unwrap()) {
+        let res = if srv.is_ovpn() {
+            let dns: Vec<&str> = core::ADBLOCK_DNS.split(',').map(str::trim).collect();
+            engine::up_ovpn(&ovpn::prepare(&srv.config, &srv.user, &srv.pass, adblock.then_some(&dns[..])))
+        } else {
+            engine::up(&build_config(&srv, adblock))
+        };
+        match res {
             Ok(()) => {
                 self.with(|i| i.status = Status::On);
                 self.notify();
@@ -148,6 +187,7 @@ impl Ctrl {
         });
         self.save();
         self.notify();
+        self.cleanup_cloud(None);
         self.refresh_ip();
         r
     }
@@ -204,7 +244,9 @@ impl Ctrl {
                     None => {
                         i.ip = None;
                         i.status = Status::Error;
-                        i.error = Some("Il server non risponde. Controlla che sia acceso e che la porta UDP 51820 sia aperta.".into());
+                        let ovpn = i.settings.selected_server().map_or(false, |s| s.is_ovpn());
+                        i.error = Some(if ovpn { "Il server non lascia passare internet. Scegline un altro.".into() }
+                            else { "Il server non risponde. Controlla che sia acceso e che la porta UDP 51820 sia aperta.".into() });
                     }
                 }
             });
@@ -257,7 +299,9 @@ impl Ctrl {
         self.with(|i| i.settings.selected = Some(id.to_string()));
         self.save();
         self.notify();
-        self.connect()
+        let r = self.connect();
+        self.cleanup_cloud(Some(id));
+        r
     }
 
     pub fn rename(&self, id: &str, name: &str, country: &str) {
@@ -271,6 +315,7 @@ impl Ctrl {
     }
 
     pub fn delete(&self, id: &str) {
+        let cloud_id = self.with(|i| i.settings.servers.iter().find(|s| s.id == id && s.source == "cloud").map(|s| s.cloud_id.clone()));
         let was_selected = self.with(|i| {
             let was = i.settings.selected_server().map_or(false, |s| s.id == id);
             i.settings.servers.retain(|s| s.id != id);
@@ -279,6 +324,197 @@ impl Ctrl {
         });
         self.save();
         if was_selected && self.with(|i| i.status != Status::Off) { let _ = self.disconnect(); }
+        if let Some(cid) = cloud_id.filter(|c| !c.is_empty()) { if let Some(v) = self.vultr() { let _ = v.delete(&cid); } }
+        self.notify();
+    }
+
+    pub fn set_credentials(&self, id: &str, user: &str, pass: Option<&str>) {
+        self.with(|i| if let Some(s) = i.settings.servers.iter_mut().find(|s| s.id == id) {
+            s.user = user.trim().chars().take(200).collect();
+            if let Some(p) = pass { s.pass = p.chars().take(200).collect(); }
+            if s.user.is_empty() { s.pass.clear(); }
+        });
+        self.save();
+        self.notify();
+    }
+
+    fn progress(&self, p: Option<String>) {
+        self.with(|i| i.progress = p);
+        self.notify();
+    }
+
+    // ------------------------------------------------------------ server gratuiti (VPN Gate)
+    pub fn gate_list(&self, force: bool) -> Result<Vec<vpngate::Gate>, String> {
+        let dir = self.with(|i| i.dir.clone());
+        let l = vpngate::list(&dir, force)?;
+        self.with(|i| i.gates = l.clone());
+        Ok(l)
+    }
+
+    /// Collega a un server gratuito; se non risponde prova da solo altri due dello stesso paese.
+    pub fn gate_connect(&self, ip: &str) -> Result<(), String> {
+        let gates = self.with(|i| i.gates.clone());
+        let Some(first) = gates.iter().find(|g| g.ip == ip).cloned() else { return Err("Server non più in elenco: aggiorna".into()) };
+        let mut tries = vec![first.clone()];
+        tries.extend(gates.iter().filter(|g| g.country == first.country && g.ip != first.ip).take(2).cloned());
+        let mut last = String::new();
+        for (n, g) in tries.iter().enumerate() {
+            if n > 0 { self.progress(Some(format!("Il server non risponde, provo un altro server ({}/{})…", n + 1, tries.len()))); }
+            let s = g.to_server();
+            let id = s.id.clone();
+            let existed = self.with(|i| i.settings.servers.iter().any(|x| x.id == id));
+            self.with(|i| {
+                i.settings.servers.retain(|x| x.id != id);
+                i.settings.servers.push(s);
+                i.settings.selected = Some(id.clone());
+            });
+            self.save();
+            match self.connect() {
+                Ok(()) => { self.progress(None); self.cleanup_cloud(Some(&id)); return Ok(()); }
+                Err(e) => {
+                    last = e;
+                    if !existed { self.with(|i| i.settings.servers.retain(|x| x.id != id)); self.save(); }
+                }
+            }
+        }
+        self.progress(None);
+        let msg = format!("Nessun server gratuito di questo paese ha risposto ({}). Riprova o scegline un altro.", last.trim_start_matches("Connessione non riuscita: "));
+        self.with(|i| { i.error = Some(msg.clone()); i.status = Status::Off; if i.settings.servers.iter().all(|s| Some(&s.id) != i.settings.selected.as_ref()) { i.settings.selected = i.settings.servers.first().map(|s| s.id.clone()); } });
+        self.save();
+        self.notify();
+        Err(msg)
+    }
+
+    // ------------------------------------------------------------ Tor sopra la VPN: paese di uscita
+    fn gateway(&self) -> Result<String, String> {
+        self.with(|i| i.settings.selected_server().and_then(|s| s.panel_gateway())).ok_or_else(|| "Nessun server con pannello".to_string())
+    }
+
+    pub fn tor_info(&self) -> Result<serde_json::Value, String> {
+        let gw = self.gateway()?;
+        let cur = net::panel(&gw, "/tor", false)?;
+        let countries = net::panel(&gw, "/tor/countries", false).map(|v| v["countries"].clone()).unwrap_or(serde_json::json!({}));
+        Ok(serde_json::json!({"exit": cur["exit"], "running": cur["running"], "countries": countries}))
+    }
+
+    pub fn set_tor_exit(&self, cc: &str) -> Result<(), String> {
+        let gw = self.gateway()?;
+        let cc = cc.trim().to_uppercase();
+        net::panel(&gw, &format!("/tor?exit={}", if cc.is_empty() { "auto" } else { &cc }), true)
+            .map_err(|e| format!("Il server non ha risposto: {}. Rilancia una volta install.sh sul server per attivare questa funzione.", e))?;
+        self.with(|i| {
+            let sel = i.settings.selected_server().map(|s| s.id.clone());
+            if let Some(s) = i.settings.servers.iter_mut().find(|s| Some(&s.id) == sel.as_ref()) {
+                s.country = cc.clone();
+                s.city = if cc.is_empty() { "Uscita Tor: automatica".into() } else { format!("Uscita Tor: {}", cc) };
+            }
+            i.ip = None;
+        });
+        self.save();
+        self.notify();
+        std::thread::sleep(Duration::from_secs(6)); // Tor costruisce i nuovi percorsi
+        self.verify();
+        Ok(())
+    }
+
+    // ------------------------------------------------------------ server a ore (Vultr)
+    fn vultr(&self) -> Option<cloud::Vultr> {
+        let key = self.with(|i| i.settings.vultr_key.clone());
+        let base = vultr_base();
+        (!key.is_empty()).then(|| cloud::Vultr::new(&key, &base))
+    }
+
+    pub fn set_vultr_key(&self, key: &str) -> Result<Vec<cloud::Region>, String> {
+        let key = key.trim().to_string();
+        if key.is_empty() {
+            self.with(|i| { i.settings.vultr_key.clear(); i.regions.clear(); });
+            self.save();
+            self.notify();
+            return Ok(vec![]);
+        }
+        let base = vultr_base();
+        let regions = cloud::Vultr::new(&key, &base).regions()?;
+        self.with(|i| { i.settings.vultr_key = key; i.regions = regions.clone(); });
+        self.save();
+        self.notify();
+        Ok(regions)
+    }
+
+    pub fn cloud_regions(&self) -> Result<Vec<cloud::Region>, String> {
+        let cached = self.with(|i| i.regions.clone());
+        if !cached.is_empty() { return Ok(cached); }
+        let r = self.vultr().ok_or("Inserisci prima la chiave API di Vultr")?.regions()?;
+        self.with(|i| i.regions = r.clone());
+        Ok(r)
+    }
+
+    /// Server a ore ancora accesi che Varco non sta usando (es. dopo un blocco del computer).
+    pub fn cloud_orphans(&self) -> Result<Vec<(String, String)>, String> {
+        let v = self.vultr().ok_or("nessuna chiave")?;
+        let in_use: Vec<String> = self.with(|i| i.settings.servers.iter().filter(|s| s.source == "cloud").map(|s| s.cloud_id.clone()).collect());
+        Ok(v.running()?.into_iter().filter(|(id, _)| !in_use.contains(id)).collect())
+    }
+
+    pub fn cloud_delete(&self, cid: &str) -> Result<(), String> { self.vultr().ok_or("nessuna chiave")?.delete(cid) }
+
+    pub fn start_cloud(&self, region: &str) -> Result<(), String> {
+        let v = self.vultr().ok_or("Inserisci prima la chiave API di Vultr")?;
+        let r = self.cloud_regions()?.into_iter().find(|r| r.id == region).ok_or("Città non disponibile")?;
+        let fail = |c: &Ctrl, msg: String, cid: Option<&str>| -> Result<(), String> {
+            if let Some(id) = cid { let _ = v.delete(id); }
+            c.with(|i| { i.progress = None; i.error = Some(msg.clone()); if i.status == Status::Connecting { i.status = Status::Off; } });
+            c.notify();
+            Err(msg)
+        };
+        self.with(|i| i.error = None);
+        self.progress(Some(format!("Creo il tuo server a {}…", r.city)));
+        let start = match v.create(&r) { Ok(s) => s, Err(e) => return fail(self, e, None) };
+        let mut ip = None;
+        for _ in 0..60 {
+            std::thread::sleep(Duration::from_secs(4));
+            match v.ip(&start.id) { Ok(Some(a)) => { ip = Some(a); break; } Ok(None) => {}, Err(e) => return fail(self, e, Some(&start.id)) }
+        }
+        let Some(ip) = ip else { return fail(self, "Vultr non ha acceso il server in tempo (il costo è già annullato).".into(), Some(&start.id)) };
+        self.progress(Some("Configuro il server (circa un minuto)…".into()));
+        let mut ok = false;
+        for _ in 0..120 {
+            if cloud::ready(&ip) { ok = true; break; }
+            std::thread::sleep(Duration::from_secs(3));
+        }
+        if !ok { return fail(self, "Il server non ha finito di configurarsi: l'ho cancellato, riprova.".into(), Some(&start.id)) }
+        let dns = if self.with(|i| i.settings.adblock) { core::ADBLOCK_DNS } else { core::DEFAULT_DNS };
+        let mut s = match parse_server(&cloud::profile(&start, &ip, &r, dns), &r.city) { Ok(s) => s, Err(e) => return fail(self, e, Some(&start.id)) };
+        s.source = "cloud".into();
+        s.cloud_id = start.id.clone();
+        let id = s.id.clone();
+        self.with(|i| { i.settings.servers.push(s); i.settings.selected = Some(id.clone()); i.progress = None; });
+        self.save();
+        self.notify();
+        let res = self.connect();
+        self.cleanup_cloud(Some(&id));
+        res
+    }
+
+    /// Cancella i server a ore non in uso (si pagano solo mentre esistono).
+    fn cleanup_cloud(&self, keep: Option<&str>) {
+        let gone: Vec<(String, String)> = self.with(|i| {
+            let connected_id = (i.status != Status::Off).then(|| i.settings.selected.clone()).flatten();
+            i.settings.servers.iter()
+                .filter(|s| s.source == "cloud" && Some(s.id.as_str()) != keep && Some(&s.id) != connected_id.as_ref())
+                .map(|s| (s.id.clone(), s.cloud_id.clone())).collect()
+        });
+        if gone.is_empty() { return; }
+        let v = self.vultr();
+        let mut removed = vec![];
+        for (id, cid) in gone {
+            let ok = cid.is_empty() || v.as_ref().map_or(false, |v| v.delete(&cid).is_ok());
+            if ok { removed.push(id); }
+        }
+        self.with(|i| {
+            i.settings.servers.retain(|s| !removed.contains(&s.id));
+            if i.settings.selected.as_ref().map_or(false, |id| removed.contains(id)) { i.settings.selected = i.settings.servers.first().map(|s| s.id.clone()); }
+        });
+        self.save();
         self.notify();
     }
 
@@ -300,7 +536,15 @@ impl Ctrl {
         } else {
             self.refresh_ip();
         }
+        if !want || paused {
+            let c = self.clone();
+            std::thread::spawn(move || c.cleanup_cloud(None));
+        }
     }
+}
+
+fn vultr_base() -> String {
+    std::env::var("VARCO_VULTR_BASE").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "https://api.vultr.com".into())
 }
 
 // ================================================================== interfaccia (Tauri)
@@ -337,9 +581,32 @@ mod gui {
     #[tauri::command]
     fn refresh_ip(c: State<Ctrl>) { c.refresh_ip() }
     #[tauri::command]
+    fn set_credentials(c: State<Ctrl>, id: String, user: String, pass: Option<String>) { c.set_credentials(&id, &user, pass.as_deref()) }
+    #[tauri::command]
+    async fn gate_list(c: State<'_, Ctrl>, force: bool) -> Result<Vec<vpngate::Gate>, String> { c.gate_list(force) }
+    #[tauri::command]
+    fn gate_connect(c: State<Ctrl>, ip: String) { bg(&c, move |c| { let _ = c.gate_connect(&ip); }) }
+    #[tauri::command]
+    async fn tor_info(c: State<'_, Ctrl>) -> Result<serde_json::Value, String> { c.tor_info() }
+    #[tauri::command]
+    async fn set_tor_exit(c: State<'_, Ctrl>, cc: String) -> Result<(), String> { c.set_tor_exit(&cc) }
+    #[tauri::command]
+    async fn set_vultr_key(c: State<'_, Ctrl>, key: String) -> Result<Vec<cloud::Region>, String> { c.set_vultr_key(&key) }
+    #[tauri::command]
+    async fn cloud_regions(c: State<'_, Ctrl>) -> Result<Vec<cloud::Region>, String> { c.cloud_regions() }
+    #[tauri::command]
+    async fn cloud_orphans(c: State<'_, Ctrl>) -> Result<Vec<(String, String)>, String> { c.cloud_orphans() }
+    #[tauri::command]
+    async fn cloud_delete(c: State<'_, Ctrl>, id: String) -> Result<(), String> { c.cloud_delete(&id) }
+    #[tauri::command]
+    fn start_cloud(c: State<Ctrl>, region: String) { bg(&c, move |c| { let _ = c.start_cloud(&region); }) }
+    #[tauri::command]
     fn open_link(which: String) -> Result<(), String> {
         let url = match which.as_str() {
             "wireguard-windows" => "https://download.wireguard.com/windows-client/wireguard-installer.exe",
+            "openvpn-windows" => "https://openvpn.net/community-downloads/",
+            "vultr" => "https://www.vultr.com/",
+            "vultr-api" => "https://my.vultr.com/settings/#settingsapi",
             "homebrew" => "https://brew.sh",
             "verify" => "https://ipleak.net",
             _ => return Err("link sconosciuto".into()),
@@ -452,7 +719,8 @@ mod gui {
             })
             .invoke_handler(tauri::generate_handler![
                 get_state, connect, disconnect, pause, select_server, add_server, rename_server, delete_server,
-                set_adblock, refresh_ip, open_link
+                set_adblock, refresh_ip, open_link, set_credentials, gate_list, gate_connect, tor_info, set_tor_exit,
+                set_vultr_key, cloud_regions, cloud_orphans, cloud_delete, start_cloud
             ])
             .run(tauri::generate_context!())
             .expect("avvio di Varco");
@@ -461,6 +729,10 @@ mod gui {
 
 // ================================================================== riga di comando (test automatici)
 fn cli(args: &[String]) -> i32 {
+    match cli_run(args) { Ok(m) => { println!("{}", m); 0 } Err(e) => { eprintln!("{}", e); 1 } }
+}
+
+fn cli_run(args: &[String]) -> Result<String, String> {
     let dir = std::env::var("VARCO_DATA").map(PathBuf::from).unwrap_or_else(|_| std::env::temp_dir().join("varco-cli"));
     let c = Ctrl::new(dir);
     let r: Result<String, String> = match args.first().map(String::as_str) {
@@ -485,12 +757,29 @@ fn cli(args: &[String]) -> i32 {
             Ok(serde_json::to_string(&st).unwrap())
         }
         Some("state") => Ok(serde_json::to_string(&c.state()).unwrap()),
-        _ => Err("comandi: import FILE | connect | disconnect | pause MIN | adblock on|off | wait on|off|error SEC | state".into()),
+        Some("creds") => {
+            let id = c.state().selected.unwrap_or_default();
+            c.set_credentials(&id, args.get(1).map(String::as_str).unwrap_or(""), args.get(2).map(String::as_str));
+            Ok("ok".into())
+        }
+        Some("gates") => c.gate_list(false).map(|l| {
+            let mut cc: Vec<String> = l.iter().map(|g| g.country.clone()).collect();
+            cc.dedup();
+            format!("{} server, paesi: {}", l.len(), cc.join(" "))
+        }),
+        Some("gate") => {
+            let l = c.gate_list(false)?;
+            let want = args.get(1).cloned().unwrap_or_default().to_uppercase();
+            let g = l.iter().find(|g| want.is_empty() || g.country == want).ok_or("nessun server per quel paese")?;
+            c.gate_connect(&g.ip).map(|_| format!("collegato a {}", g.host))
+        }
+        Some("tor-exit") => c.set_tor_exit(args.get(1).map(String::as_str).unwrap_or("")).map(|_| "ok".into()),
+        Some("tor-info") => c.tor_info().map(|v| v.to_string()),
+        Some("cloud-key") => c.set_vultr_key(args.get(1).map(String::as_str).unwrap_or("")).map(|r| serde_json::to_string(&r).unwrap()),
+        Some("cloud-start") => c.start_cloud(args.get(1).map(String::as_str).unwrap_or("")).map(|_| "connesso".into()),
+        _ => Err("comandi: import FILE | connect | disconnect | pause MIN | adblock on|off | wait on|off|error SEC | state | creds U P | gates | gate CC | tor-exit CC | tor-info | cloud-key K | cloud-start REGIONE".into()),
     };
-    match r {
-        Ok(m) => { println!("{}", m); 0 }
-        Err(e) => { eprintln!("{}", e); 1 }
-    }
+    r
 }
 
 fn main() {

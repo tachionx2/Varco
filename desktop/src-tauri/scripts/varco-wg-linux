@@ -1,6 +1,6 @@
 #!/bin/bash
 # Varco — aiutante di sistema (gira come root, invocato da Varco con sudo).
-# Uso: varco-wg up < profilo.conf   |   varco-wg down   |   varco-wg status
+# Uso: varco-wg up < profilo.conf | varco-wg ovpn-up < profilo.ovpn | varco-wg down | varco-wg status
 # Per sicurezza il profilo arriva solo da standard input e vengono rimosse tutte
 # le righe che potrebbero eseguire comandi (PostUp, PreUp, ...).
 set -euo pipefail
@@ -31,8 +31,58 @@ restore_dns() {
   if [ -f "$BACKUP" ]; then cat "$BACKUP" > /etc/resolv.conf; rm -f "$BACKUP"; fi
 }
 
+OVDEV=vovpn
+OVDIR=/run/varco
+# Chiamato da OpenVPN come script up/down (solo per il DNS, con i dati passati da OpenVPN)
+if [ -n "${script_type:-}" ] && [ "${dev:-}" = "$OVDEV" ]; then
+  # Server sulla stessa rete locale: il percorso verso di lui deve restare diretto
+  if [ "$script_type" = up ] && [ -n "${trusted_ip:-}" ]; then
+    ip -4 route get "$trusted_ip" 2>/dev/null | head -1 > "$OVDIR/remote.route" || true
+    echo "$trusted_ip" > "$OVDIR/remote.ip"
+  elif [ "$script_type" = route-up ]; then
+    r=$(cat "$OVDIR/remote.route" 2>/dev/null || true)
+    if [ -n "$r" ] && [ -n "${trusted_ip:-}" ] && ! grep -q " via " <<<"$r"; then
+      d=$(sed -n 's/.* dev \([^ ]*\).*/\1/p' <<<"$r")
+      [ -n "$d" ] && ip route replace "$trusted_ip/32" dev "$d" 2>/dev/null || true
+    fi
+    exit 0
+  fi
+  dns=""
+  for i in $(seq 1 30); do
+    v=$(eval "echo \"\${foreign_option_$i:-}\"")
+    [ -z "$v" ] && continue
+    case "$v" in "dhcp-option DNS "*) dns="$dns ${v#dhcp-option DNS }" ;; esac
+  done
+  if [ "$script_type" = up ] && [ -n "${dns// /}" ]; then
+    if [ "$DNSMODE" = resolvconf ] && command -v resolvectl >/dev/null 2>&1 && resolvectl status >/dev/null 2>&1; then
+      # shellcheck disable=SC2086
+      resolvectl dns "$OVDEV" $dns; resolvectl domain "$OVDEV" '~.'; resolvectl default-route "$OVDEV" yes 2>/dev/null || true
+    else
+      [ -f "$BACKUP" ] || cat /etc/resolv.conf > "$BACKUP" 2>/dev/null || : > "$BACKUP"
+      { echo "# Varco VPN (OpenVPN): DNS del tunnel"; for d in $dns; do echo "nameserver $d"; done; } > /etc/resolv.conf
+    fi
+  elif [ "$script_type" = down ]; then
+    restore_dns
+  fi
+  exit 0
+fi
+
+ovpn_stop() {
+  if [ -f "$OVDIR/ovpn.pid" ]; then
+    pid=$(cat "$OVDIR/ovpn.pid"); kill "$pid" 2>/dev/null || true
+    for _ in $(seq 1 30); do kill -0 "$pid" 2>/dev/null || break; sleep 0.2; done
+    kill -9 "$pid" 2>/dev/null || true
+    rm -f "$OVDIR/ovpn.pid"
+  fi
+  [ -e /sys/class/net/$OVDEV ] && ip link del $OVDEV 2>/dev/null || true
+  if [ -f "$OVDIR/remote.ip" ]; then ip route del "$(cat "$OVDIR/remote.ip")/32" scope link 2>/dev/null || true; fi
+  rm -f "$OVDIR/remote.ip" "$OVDIR/remote.route"
+  restore_dns
+}
+
 case "${1:-}" in
   up)
+    ovpn_stop
     tmp=$(mktemp); trap 'rm -f "$tmp"' EXIT
     head -c 65536 | tr -d '\r' | grep -viE '^[[:space:]]*(preup|postup|predown|postdown|saveconfig|table|fwmark)[[:space:]]*=' >"$tmp" || true
     if ! { grep -qi '^\[interface\]' "$tmp" && grep -qi '^\[peer\]' "$tmp"; }; then echo "Profilo non valido" >&2; exit 2; fi
@@ -67,11 +117,36 @@ case "${1:-}" in
     ;;
   down)
     if [ -e /sys/class/net/$IF ]; then wg-quick down $IF >/dev/null 2>&1 || ip link del $IF; fi
+    ovpn_stop
     restore_dns
     ;;
   status)
-    [ -e /sys/class/net/$IF ] && echo up || echo down
+    { [ -e /sys/class/net/$IF ] || [ -e /sys/class/net/$OVDEV ]; } && echo up || echo down
+    ;;
+  ovpn-up)
+    command -v openvpn >/dev/null || { echo "Manca OpenVPN: installa il pacchetto openvpn" >&2; exit 2; }
+    tmp=$(mktemp); trap 'rm -f "$tmp"' EXIT
+    # di nuovo per sicurezza: nessun comando esterno, nessun file scritto altrove
+    head -c 65536 | tr -d '\r' | grep -viE '^[[:space:]]*-{0,2}(up|down|route-up|route-pre-down|ipchange|tls-verify|auth-user-pass-verify|client-connect|client-disconnect|learn-address|plugin|script-security|daemon|log|log-append|writepid|management[a-z-]*|dev|dev-type|dev-node|cd|chroot|user|group|status|config|tmp-dir|setenv)([[:space:]]|$)' >"$tmp" || true
+    grep -qiE '^[[:space:]]*remote[[:space:]]' "$tmp" || { echo "Profilo OpenVPN non valido" >&2; exit 2; }
+    ovpn_stop
+    if [ -e /sys/class/net/$IF ]; then wg-quick down $IF >/dev/null 2>&1 || ip link del $IF 2>/dev/null || true; restore_dns; fi
+    install -d -m 0700 "$OVDIR"; install -m 0600 "$tmp" "$OVDIR/ovpn.conf"; : > "$OVDIR/ovpn.log"
+    openvpn --config "$OVDIR/ovpn.conf" --dev $OVDEV --dev-type tun --daemon varco-ovpn --writepid "$OVDIR/ovpn.pid" \
+      --log "$OVDIR/ovpn.log" --script-security 2 --up /usr/lib/varco/varco-wg --route-up /usr/lib/varco/varco-wg --down /usr/lib/varco/varco-wg --down-pre
+    for _ in $(seq 1 180); do
+      if grep -q "Initialization Sequence Completed" "$OVDIR/ovpn.log"; then exit 0; fi
+      if grep -q "AUTH_FAILED" "$OVDIR/ovpn.log"; then ovpn_stop; echo "AUTH_FAILED" >&2; exit 4; fi
+      if [ -f "$OVDIR/ovpn.pid" ] && ! kill -0 "$(cat "$OVDIR/ovpn.pid")" 2>/dev/null; then
+        grep -vE "^\s*$" "$OVDIR/ovpn.log" | tail -2 >&2; rm -f "$OVDIR/ovpn.pid"; echo "OpenVPN si è fermato" >&2; exit 5
+      fi
+      sleep 0.25
+    done
+    ovpn_stop; echo "TIMEOUT" >&2; exit 6
+    ;;
+  ovpn-down)
+    ovpn_stop
     ;;
   *)
-    echo "uso: varco-wg up|down|status" >&2; exit 1 ;;
+    echo "uso: varco-wg up|ovpn-up|down|ovpn-down|status" >&2; exit 1 ;;
 esac

@@ -56,3 +56,16 @@ pub fn locate(host: &str) -> Option<(String, String)> {
     let cc = v["country"].as_str()?.to_uppercase();
     (cc.len() == 2).then(|| (cc, v["city"].as_str().unwrap_or("").to_string()))
 }
+
+/// Pannello del proprio server, raggiungibile solo dentro il tunnel (porta 8077).
+pub fn panel(gateway: &str, path: &str, post: bool) -> Result<serde_json::Value, String> {
+    let a = ureq::AgentBuilder::new().timeout_connect(Duration::from_secs(8)).timeout(Duration::from_secs(60)).user_agent("Varco").build();
+    let url = format!("http://{}:8077{}", gateway, path);
+    let res = if post { a.post(&url).send_string("") } else { a.get(&url).call() };
+    match res {
+        Ok(r) => r.into_json().map_err(|e| e.to_string()),
+        Err(ureq::Error::Status(_, r)) => Err(r.into_json::<serde_json::Value>().ok()
+            .and_then(|v| v["error"].as_str().map(str::to_string)).unwrap_or_else(|| "errore del server".into())),
+        Err(e) => Err(e.to_string()),
+    }
+}

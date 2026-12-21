@@ -7,9 +7,60 @@ export PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
 IF=varco
 CONF=/etc/wireguard/$IF.conf
 NAMEFILE=/var/run/wireguard/$IF.name
+OVDIR=/var/run/varco
+DNSBAK=$OVDIR/dns.bak
+
+services() { networksetup -listallnetworkservices 2>/dev/null | tail -n +2 | sed 's/^\*//'; }
+
+# Chiamato da OpenVPN come script up/down: imposta e poi ripristina il DNS del tunnel
+if [ "${varco_hook:-}" = 1 ] && [ -n "${script_type:-}" ]; then
+  if [ "$script_type" = up ]; then
+    dns=""
+    for i in $(seq 1 30); do
+      v=$(eval "echo \"\${foreign_option_$i:-}\"")
+      case "$v" in "dhcp-option DNS "*) dns="$dns ${v#dhcp-option DNS }" ;; esac
+    done
+    if [ -n "${dns// /}" ] && [ ! -f "$DNSBAK" ]; then
+      : > "$DNSBAK"
+      while IFS= read -r svc; do
+        cur=$(networksetup -getdnsservers "$svc" 2>/dev/null | tr '\n' ' ')
+        case "$cur" in *"aren't any"*) cur=Empty ;; esac
+        printf '%s\t%s\n' "$svc" "$cur" >> "$DNSBAK"
+        # shellcheck disable=SC2086
+        networksetup -setdnsservers "$svc" $dns >/dev/null 2>&1 || true
+      done < <(services)
+    fi
+    touch "$OVDIR/ovpn.up"
+  else
+    rm -f "$OVDIR/ovpn.up"
+    if [ -f "$DNSBAK" ]; then
+      while IFS=$'\t' read -r svc cur; do
+        # shellcheck disable=SC2086
+        networksetup -setdnsservers "$svc" $cur >/dev/null 2>&1 || true
+      done < "$DNSBAK"
+      rm -f "$DNSBAK"
+    fi
+  fi
+  exit 0
+fi
+
+ovpn_bin() { for b in /opt/homebrew/sbin/openvpn /usr/local/sbin/openvpn; do [ -x "$b" ] && { echo "$b"; return; }; done; }
+
+ovpn_stop() {
+  if [ -f "$OVDIR/ovpn.pid" ]; then
+    pid=$(cat "$OVDIR/ovpn.pid"); kill "$pid" 2>/dev/null || true
+    for _ in $(seq 1 30); do kill -0 "$pid" 2>/dev/null || break; sleep 0.2; done
+    kill -9 "$pid" 2>/dev/null || true
+    rm -f "$OVDIR/ovpn.pid"
+  fi
+  # se OpenVPN è stato chiuso a forza, il DNS va comunque ripristinato
+  if [ -f "$DNSBAK" ]; then varco_hook=1 script_type=down "$0"; fi
+  rm -f "$OVDIR/ovpn.up"
+}
 
 case "${1:-}" in
   up)
+    ovpn_stop
     tmp=$(mktemp); trap 'rm -f "$tmp"' EXIT
     head -c 65536 | tr -d '\r' | grep -viE '^[[:space:]]*(preup|postup|predown|postdown|saveconfig|table|fwmark)[[:space:]]*=' >"$tmp" || true
     if ! { grep -qi '^\[interface\]' "$tmp" && grep -qi '^\[peer\]' "$tmp"; }; then echo "Profilo non valido" >&2; exit 2; fi
@@ -21,10 +72,32 @@ case "${1:-}" in
     ;;
   down)
     [ -f "$NAMEFILE" ] && wg-quick down "$CONF" >/dev/null 2>&1 || true
+    ovpn_stop
+    ;;
+  ovpn-up)
+    bin=$(ovpn_bin); [ -n "$bin" ] || { echo "Manca OpenVPN: brew install openvpn" >&2; exit 2; }
+    tmp=$(mktemp); trap 'rm -f "$tmp"' EXIT
+    head -c 65536 | tr -d '\r' | grep -viE '^[[:space:]]*-{0,2}(up|down|route-up|route-pre-down|ipchange|tls-verify|auth-user-pass-verify|client-connect|client-disconnect|learn-address|plugin|script-security|daemon|log|log-append|writepid|management[a-z-]*|dev|dev-type|dev-node|cd|chroot|user|group|status|config|tmp-dir|setenv)([[:space:]]|$)' >"$tmp" || true
+    grep -qiE '^[[:space:]]*remote[[:space:]]' "$tmp" || { echo "Profilo OpenVPN non valido" >&2; exit 2; }
+    ovpn_stop
+    [ -f "$NAMEFILE" ] && wg-quick down "$CONF" >/dev/null 2>&1 || true
+    install -d -m 0700 "$OVDIR"; install -m 0600 "$tmp" "$OVDIR/ovpn.conf"; : > "$OVDIR/ovpn.log"
+    self="/Library/Application Support/Varco/varco-wg"
+    "$bin" --config "$OVDIR/ovpn.conf" --dev tun --daemon varco-ovpn --writepid "$OVDIR/ovpn.pid" --log "$OVDIR/ovpn.log" \
+      --setenv varco_hook 1 --script-security 2 --up "$self" --down "$self" --down-pre
+    for _ in $(seq 1 180); do
+      if grep -q "Initialization Sequence Completed" "$OVDIR/ovpn.log"; then exit 0; fi
+      if grep -q "AUTH_FAILED" "$OVDIR/ovpn.log"; then ovpn_stop; echo "AUTH_FAILED" >&2; exit 4; fi
+      if [ -f "$OVDIR/ovpn.pid" ] && ! kill -0 "$(cat "$OVDIR/ovpn.pid")" 2>/dev/null; then
+        grep -vE '^[[:space:]]*$' "$OVDIR/ovpn.log" | tail -2 >&2; rm -f "$OVDIR/ovpn.pid"; echo "OpenVPN si è fermato" >&2; exit 5
+      fi
+      sleep 0.25
+    done
+    ovpn_stop; echo "TIMEOUT" >&2; exit 6
     ;;
   status)
-    [ -f "$NAMEFILE" ] && echo up || echo down
+    { [ -f "$NAMEFILE" ] || [ -f "$OVDIR/ovpn.up" ]; } && echo up || echo down
     ;;
   *)
-    echo "uso: varco-wg up|down|status" >&2; exit 1 ;;
+    echo "uso: varco-wg up|ovpn-up|down|status" >&2; exit 1 ;;
 esac

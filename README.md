@@ -4,9 +4,9 @@
 - **App Android** (VPN di sistema WireGuard per tutte le app)
 - **Script server** per creare il tuo server VPN su un VPS
 
-- **App desktop** per Windows, macOS e Linux (VPN completa con WireGuard, icona nell'area di notifica)
+- **App desktop** per Windows, macOS e Linux (VPN completa con WireGuard e OpenVPN, server gratuiti VPN Gate, server a ore, Tor sopra la VPN con scelta del paese di uscita, icona nell'area di notifica)
 
-In arrivo: VPN Gate e OpenVPN anche nell'app desktop, Tor da solo (senza server) nelle app, VPN di lavoro/università (OpenVPN/AnyConnect), iOS e Safari.
+In arrivo: Tor da solo (senza server) nelle app, AnyConnect, iOS e Safari.
 Come controllare che tutto funzioni: [docs/COME-VERIFICARE.md](docs/COME-VERIFICARE.md).
 
 ```
@@ -75,11 +75,15 @@ Gli installatori si scaricano dalla release **desktop-latest**.
 
 | Sistema | File | Prima volta |
 |---|---|---|
-| Windows | `Varco_…_x64-setup.exe` | Varco ti chiede di installare **WireGuard per Windows** (gratuito, ufficiale) e si apre come amministratore |
-| macOS | `Varco_…_universal.dmg` | Nel Terminale: `brew install wireguard-tools`. Al primo collegamento macOS chiede la password una sola volta |
-| Linux | `.deb` (Ubuntu/Debian) o `.rpm` (Fedora) | Nessuna: il pacchetto installa tutto, senza richieste di password |
+| Windows | `Varco_…_x64-setup.exe` | Varco ti chiede di installare **WireGuard per Windows** e, solo per i server OpenVPN/gratuiti, **OpenVPN per Windows** (gratuiti, ufficiali); si apre come amministratore |
+| macOS | `Varco_…_universal.dmg` | Nel Terminale, una volta: `brew install wireguard-tools openvpn`. Al primo collegamento macOS chiede la password una sola volta |
+| Linux | `.deb` (Ubuntu/Debian) o `.rpm` (Fedora) | Nessuna: il pacchetto installa tutto (WireGuard e OpenVPN), senza richieste di password |
 
-Aggiungi il server trascinando il file `.conf` creato da `install.sh` (in `/etc/wireguard/clients/` sul server) oppure incollandone il testo.
+Tocca la posizione per scegliere il server, in tre schede:
+- **I miei**: i tuoi server (file `.conf` di `install.sh`) e le VPN di lavoro/università (`.conf` WireGuard o `.ovpn` OpenVPN, con nome utente e password inseriti con ✎);
+- **Gratuiti**: server di volontari VPN Gate divisi per paese; se uno non risponde Varco ne prova da solo altri due;
+- **A ore**: un server tuo nella città che scegli (anche Milano), creato con la tua chiave Vultr, circa 0,7 centesimi di dollaro l'ora, **cancellato da solo quando ti scolleghi**.
+Con un profilo "Tor sopra la VPN" compare la scelta del **paese di uscita Tor**, senza comandi.
 La finestra si chiude nell'area di notifica: da lì Connetti, Pausa 15 min / 1 ora ed Esci.
 
 Le app non sono ancora firmate digitalmente:

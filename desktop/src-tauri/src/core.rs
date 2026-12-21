@@ -8,7 +8,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 pub const ADBLOCK_DNS: &str = "94.140.14.14, 94.140.15.15";
 pub const DEFAULT_DNS: &str = "1.1.1.1, 9.9.9.9";
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default)]
+#[serde(default)]
 pub struct Server {
     pub id: String,
     pub name: String,
@@ -16,8 +17,30 @@ pub struct Server {
     pub city: String,
     pub config: String,
     /// Profilo "Tor sopra la VPN" creato da install.sh
-    #[serde(default)]
     pub tor: bool,
+    /// "wg" (WireGuard) oppure "ovpn" (OpenVPN)
+    pub kind: String,
+    /// Solo OpenVPN, facoltativi
+    pub user: String,
+    pub pass: String,
+    /// "vpngate" (gratuiti), "cloud" (a ore) oppure vuoto
+    pub source: String,
+    /// id del server a ore presso Vultr
+    pub cloud_id: String,
+}
+
+impl Server {
+    pub fn is_ovpn(&self) -> bool { self.kind == "ovpn" }
+    pub fn needs_auth(&self) -> bool { self.is_ovpn() && crate::ovpn::needs_auth(&self.config) }
+    /// Indirizzo del pannello del proprio server dentro il tunnel (es. 10.67.67.2 -> 10.67.67.1)
+    pub fn panel_gateway(&self) -> Option<String> {
+        self.config.lines().find(|l| key_of(l).as_deref() == Some("address")).and_then(|l| {
+            let v = l.split_once('=')?.1.trim();
+            let ip = v.split([',', '/']).next()?.trim();
+            let p: Vec<&str> = ip.split('.').collect();
+            (p.len() == 4).then(|| format!("{}.{}.{}.1", p[0], p[1], p[2]))
+        })
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -28,11 +51,13 @@ pub struct Settings {
     pub adblock: bool,
     pub want_connected: bool,
     pub paused_until: u64, // millisecondi epoch, 0 = nessuna pausa
+    /// chiave API Vultr per i "server a ore" (facoltativa)
+    pub vultr_key: String,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { servers: vec![], selected: None, adblock: true, want_connected: false, paused_until: 0 }
+        Settings { servers: vec![], selected: None, adblock: true, want_connected: false, paused_until: 0, vultr_key: String::new() }
     }
 }
 
@@ -86,16 +111,20 @@ pub fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
 }
 
-fn new_id() -> String {
+pub fn new_id() -> String {
     format!("s{:x}{:04x}", now_ms(), std::process::id() as u16 ^ (now_ms() as u16).rotate_left(7))
 }
 
 /// Legge un profilo WireGuard. Riconosce la riga "# Varco: {...}" di install.sh (nome, paese, città).
 pub fn parse_server(text: &str, fallback_name: &str) -> Result<Server, String> {
     let clean = text.replace("\r\n", "\n").trim().to_string();
+    if crate::ovpn::is_openvpn(&clean) {
+        if clean.len() > 64_000 { return Err("Profilo OpenVPN troppo grande".into()); }
+        return Ok(Server { id: new_id(), name: fallback_name.chars().take(60).collect(), config: clean, kind: "ovpn".into(), ..Default::default() });
+    }
     let lower = clean.to_lowercase();
     if !lower.contains("[interface]") || !lower.contains("[peer]") {
-        return Err("Non è un profilo WireGuard valido (mancano [Interface] o [Peer]).".into());
+        return Err("Non è un profilo valido: serve un profilo WireGuard (.conf) o OpenVPN (.ovpn).".into());
     }
     let has = |k: &str| clean.lines().any(|l| key_of(l).as_deref() == Some(k));
     for k in ["privatekey", "address", "publickey", "endpoint", "allowedips"] {
@@ -117,10 +146,10 @@ pub fn parse_server(text: &str, fallback_name: &str) -> Result<Server, String> {
             }
         }
     }
-    Ok(Server { id: new_id(), name: name.chars().take(60).collect(), country, city: city.chars().take(60).collect(), config: clean, tor })
+    Ok(Server { id: new_id(), name: name.chars().take(60).collect(), country, city: city.chars().take(60).collect(), config: clean, tor, kind: "wg".into(), ..Default::default() })
 }
 
-fn key_of(line: &str) -> Option<String> {
+pub fn key_of(line: &str) -> Option<String> {
     let l = line.trim();
     if l.starts_with('#') || l.starts_with('[') { return None; }
     l.split_once('=').map(|(k, _)| k.trim().to_lowercase())
@@ -160,6 +189,7 @@ pub fn build_config(server: &Server, adblock: bool) -> String {
 }
 
 pub fn endpoint_host(cfg: &str) -> Option<String> {
+    if crate::ovpn::is_openvpn(cfg) { return crate::ovpn::remote_host(cfg); }
     cfg.lines().find(|l| key_of(l).as_deref() == Some("endpoint")).and_then(|l| {
         let v = l.split_once('=')?.1.trim();
         let host = v.rsplit_once(':')?.0.trim_matches(|c| c == '[' || c == ']');

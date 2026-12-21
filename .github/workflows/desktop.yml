@@ -3,7 +3,7 @@ name: App desktop
 on:
   push:
     branches: [main]
-    paths: ["desktop/**", ".github/workflows/desktop.yml"]
+    paths: ["desktop/**", "android/ci/vultr_mock.py", ".github/workflows/desktop.yml"]
   workflow_dispatch:
 
 permissions:
@@ -37,7 +37,7 @@ jobs:
             set -e
             export DEBIAN_FRONTEND=noninteractive
             apt-get update -qq
-            apt-get install -y -qq wireguard-tools iproute2 iptables curl sudo ca-certificates \
+            apt-get install -y -qq wireguard-tools openvpn openssl python3 procps iproute2 iptables curl sudo ca-certificates \
               libwebkit2gtk-4.1-0 libayatana-appindicator3-1 libxdo3 >/dev/null
             useradd -m -G sudo tester
             install -D -m 0755 desktop/src-tauri/scripts/varco-wg-linux /usr/lib/varco/varco-wg
@@ -87,6 +87,39 @@ jobs:
           if ($LASTEXITCODE -eq 0) { throw "servizio non rimosso" }
           "OK   Windows: tunnel acceso e spento"
           $global:LASTEXITCODE = 0
+      - name: Installa OpenVPN per Windows
+        run: choco install openvpn -y --no-progress
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: desktop/src-tauri }
+      - name: Compila Varco (versione di prova con console)
+        working-directory: desktop/src-tauri
+        run: cargo build --quiet
+      - name: OpenVPN e server gratuiti con il motore vero di Varco
+        shell: pwsh
+        run: |
+          $v = "desktop\src-tauri\target\debug\varco.exe"
+          $env:VARCO_DATA = "$env:RUNNER_TEMP\varco"
+          # 1) server inesistente: errore chiaro e nessun processo rimasto acceso
+          "client`ndev tun`nproto udp`nremote 192.0.2.1 1194`nconnect-retry-max 1`n<ca>`nX`n</ca>`n" | Set-Content -Encoding ascii "$env:RUNNER_TEMP\finto.ovpn"
+          & $v --cli import "$env:RUNNER_TEMP\finto.ovpn"
+          $out = & $v --cli connect 2>&1 | Out-String
+          $out
+          if ($out -notmatch "non riuscita") { throw "errore atteso" }
+          if (Get-Process openvpn -ErrorAction SilentlyContinue) { throw "OpenVPN rimasto acceso" }
+          "OK   Windows: server spento gestito, nessun processo rimasto"
+          # 2) server gratuiti VPN Gate (dal vivo, dipendono da volontari: non bloccante)
+          $g = & $v --cli gates 2>&1 | Out-String; $g
+          if ($LASTEXITCODE -ne 0) { "AVVISO elenco VPN Gate non raggiungibile" } else {
+            $r = & $v --cli gate 2>&1 | Out-String; $r
+            $st = & $v --cli wait on 40 | Out-String; $st
+            if ($st -match '"status":"on"' -and $st -match '"ip":\{') { "OK   Windows: collegato a un server gratuito: $r" } else { "AVVISO nessun server gratuito ha risposto ora" }
+            & $v --cli disconnect
+            Start-Sleep 3
+            if (Get-Process openvpn -ErrorAction SilentlyContinue) { throw "OpenVPN non spento" }
+            "OK   Windows: OpenVPN spento correttamente"
+          }
+          $global:LASTEXITCODE = 0
 
   # Verifica su macOS dell'aiutante (wg-quick di Homebrew).
   macos-engine:
@@ -100,10 +133,40 @@ jobs:
           sudo install -m 0755 desktop/src-tauri/scripts/varco-wg-macos /tmp/varco-wg
           KEY=$(wg genkey)
           printf '[Interface]\nPrivateKey = %s\nAddress = 10.99.0.2/32\nPostUp = touch /tmp/hook\n\n[Peer]\nPublicKey = EiMPYxY3u2ojtn1sxgo7loq+JGMcwnSLfDGMgpO3DwE=\nEndpoint = 192.0.2.1:51820\nAllowedIPs = 10.99.0.0/24\n' "$KEY" | sudo /tmp/varco-wg up
-          test "$(sudo /tmp/varco-wg status)" = up && echo "OK   macOS: tunnel acceso"
-          test ! -e /tmp/hook && echo "OK   macOS: PostUp ignorato"
+          test "$(sudo /tmp/varco-wg status)" = up || { echo "FAIL macOS: tunnel acceso"; exit 1; }; echo "OK   macOS: tunnel acceso"
+          test ! -e /tmp/hook || { echo "FAIL macOS: PostUp ignorato"; exit 1; }; echo "OK   macOS: PostUp ignorato"
           sudo /tmp/varco-wg down
-          test "$(sudo /tmp/varco-wg status)" = down && echo "OK   macOS: tunnel spento"
+          test "$(sudo /tmp/varco-wg status)" = down || { echo "FAIL macOS: tunnel spento"; exit 1; }; echo "OK   macOS: tunnel spento"
+      - name: OpenVPN con password come fa Varco (server di prova sulla stessa macchina)
+        run: |
+          set -e
+          brew install openvpn
+          OV=$(brew --prefix)/sbin/openvpn
+          sudo mkdir -p "/Library/Application Support/Varco"
+          sudo install -m 0755 desktop/src-tauri/scripts/varco-wg-macos "/Library/Application Support/Varco/varco-wg"
+          H="/Library/Application Support/Varco/varco-wg"
+          P=$(mktemp -d); cd "$P"
+          openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=VarcoCA -keyout ca.key -out ca.crt 2>/dev/null
+          openssl req -newkey rsa:2048 -nodes -subj /CN=server -keyout s.key -out s.csr 2>/dev/null
+          printf 'extendedKeyUsage=serverAuth\nkeyUsage=digitalSignature,keyEncipherment\n' > ext
+          openssl x509 -req -in s.csr -CA ca.crt -CAkey ca.key -CAcreateserial -days 2 -extfile ext -out s.crt 2>/dev/null
+          printf '#!/bin/sh\n[ "$(sed -n 1p "$1")" = prova ] && [ "$(sed -n 2p "$1")" = "s3gr3ta pass" ]\n' > check.sh; chmod 755 check.sh
+          printf 'port 1194\nlocal 127.0.0.1\nproto udp\ndev tun\nca %s/ca.crt\ncert %s/s.crt\nkey %s/s.key\ndh none\ntopology subnet\nserver 10.88.0.0 255.255.255.0\npush "dhcp-option DNS 9.9.9.9"\nverify-client-cert none\nusername-as-common-name\nscript-security 2\nauth-user-pass-verify %s/check.sh via-file\ntmp-dir %s\nverb 3\n' "$P" "$P" "$P" "$P" "$P" > server.conf
+          sudo "$OV" --config server.conf --daemon --log "$P/srv.log" --writepid "$P/srv.pid"
+          sleep 3; grep -q "Initialization Sequence Completed" srv.log || { cat srv.log; exit 1; }
+          SVC=$(networksetup -listallnetworkservices | sed -n 2p | sed 's/^\*//'); BEFORE=$(networksetup -getdnsservers "$SVC")
+          client() { printf 'client\nproto udp\nremote 127.0.0.1 1194\nnobind\nremote-cert-tls server\nup "/usr/bin/touch /tmp/hook-ovpn"\n<ca>\n%s\n</ca>\n<auth-user-pass>\nprova\n%s\n</auth-user-pass>\n' "$(cat ca.crt)" "$1"; }
+          if client sbagliata | sudo "$H" ovpn-up 2>err.txt; then echo "doveva fallire"; exit 1; fi
+          grep -q AUTH_FAILED err.txt || { echo "FAIL macOS: password sbagliata riconosciuta"; exit 1; }; echo "OK   macOS: password sbagliata riconosciuta"
+          client "s3gr3ta pass" | sudo "$H" ovpn-up
+          test "$(sudo "$H" status)" = up || { echo "FAIL macOS: OpenVPN connesso"; exit 1; }; echo "OK   macOS: OpenVPN connesso"
+          test ! -e /tmp/hook-ovpn || { echo "FAIL macOS: comando del profilo ignorato"; exit 1; }; echo "OK   macOS: comando del profilo ignorato"
+          networksetup -getdnsservers "$SVC" | grep -q 9.9.9.9 || { echo "FAIL macOS: DNS del tunnel applicato"; exit 1; }; echo "OK   macOS: DNS del tunnel applicato"
+          sudo "$H" down
+          test "$(sudo "$H" status)" = down || { echo "FAIL macOS: OpenVPN spento"; exit 1; }; echo "OK   macOS: OpenVPN spento"
+          AFTER=$(networksetup -getdnsservers "$SVC")
+          test "$AFTER" = "$BEFORE" || { echo "FAIL DNS non ripristinato: $AFTER"; exit 1; }; echo "OK   macOS: DNS ripristinato ($AFTER)"
+          sudo kill "$(cat srv.pid)"
 
   bundle:
     needs: [linux-e2e, windows-engine, macos-engine]
