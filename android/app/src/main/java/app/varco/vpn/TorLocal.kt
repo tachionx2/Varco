@@ -30,6 +30,8 @@ object TProxyService {
     @JvmStatic external fun TProxyStartService(configPath: String, fd: Int): Boolean
     @JvmStatic external fun TProxyStopService(): Boolean
     @JvmStatic external fun TProxyIsRunning(): Boolean
+    // la libreria registra tutte e quattro: se ne manca una Android chiude l'app
+    @JvmStatic external fun TProxyGetStats(): LongArray?
 
     val available: Boolean by lazy { runCatching { System.loadLibrary("hev-socks5-tunnel"); true }.getOrDefault(false) }
 }

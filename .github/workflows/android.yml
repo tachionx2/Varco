@@ -165,7 +165,7 @@ jobs:
             docker exec vultrmock tail -5 /boot.log || true
             grep -q "^OK (" /tmp/e2e-cloud.txt
             adb shell am instrument -w -e class app.varco.vpn.TorE2ETest app.varco.vpn.test/androidx.test.runner.AndroidJUnitRunner | tee /tmp/e2e-tor.txt
-            adb logcat -d | grep -E "VARCO|TorService|AndroidRuntime|FATAL" | tail -60 > /tmp/logcat-tor.txt || true
+            adb logcat -d | grep -E "VARCO|TorService|AndroidRuntime|FATAL|DEBUG|libc|JNI|hev|tor" | tail -80
             grep -q "^OK (" /tmp/e2e-tor.txt
             adb shell cmd uimode night yes; adb shell am force-stop app.varco.vpn; adb shell am start -W -n app.varco.vpn/.MainActivity; sleep 5; adb exec-out screencap -p > /tmp/screen-scuro.png
             adb shell cmd uimode night no; adb shell am force-stop app.varco.vpn; adb shell am start -W -n app.varco.vpn/.MainActivity; sleep 5; adb exec-out screencap -p > /tmp/screen-chiaro.png
