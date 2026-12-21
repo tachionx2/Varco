@@ -134,10 +134,13 @@ case "${1:-}" in
     install -d -m 0700 "$OVDIR"; install -m 0600 "$tmp" "$OVDIR/ovpn.conf"; : > "$OVDIR/ovpn.log"
     openvpn --config "$OVDIR/ovpn.conf" --dev $OVDEV --dev-type tun --daemon varco-ovpn --writepid "$OVDIR/ovpn.pid" \
       --log "$OVDIR/ovpn.log" --script-security 2 --up /usr/lib/varco/varco-wg --route-up /usr/lib/varco/varco-wg --down /usr/lib/varco/varco-wg --down-pre
-    for _ in $(seq 1 180); do
+    for n in $(seq 1 180); do
       if grep -q "Initialization Sequence Completed" "$OVDIR/ovpn.log"; then exit 0; fi
       if grep -q "AUTH_FAILED" "$OVDIR/ovpn.log"; then ovpn_stop; echo "AUTH_FAILED" >&2; exit 4; fi
-      if [ -f "$OVDIR/ovpn.pid" ] && ! kill -0 "$(cat "$OVDIR/ovpn.pid")" 2>/dev/null; then
+      # OpenVPN fermo: errore nel registro, processo non più vivo o (2.7+) file del processo già tolto
+      if grep -q "Exiting due to fatal error\|process exiting" "$OVDIR/ovpn.log" \
+         || { [ -f "$OVDIR/ovpn.pid" ] && ! kill -0 "$(cat "$OVDIR/ovpn.pid")" 2>/dev/null; } \
+         || { [ "$n" -gt 8 ] && [ ! -f "$OVDIR/ovpn.pid" ]; }; then
         grep -vE "^\s*$" "$OVDIR/ovpn.log" | tail -2 >&2; rm -f "$OVDIR/ovpn.pid"; echo "OpenVPN si è fermato" >&2; exit 5
       fi
       sleep 0.25
