@@ -38,6 +38,7 @@ impl Gate {
 }
 
 const URL: &str = "https://www.vpngate.net/api/iphone/";
+const URL_PLAIN: &str = "http://www.vpngate.net/api/iphone/";
 
 /// Elenco aggiornato (cache di 30 minuti nella cartella dati).
 pub fn list(cache_dir: &Path, force: bool) -> Result<Vec<Gate>, String> {
@@ -57,9 +58,15 @@ pub fn list(cache_dir: &Path, force: bool) -> Result<Vec<Gate>, String> {
 
 fn download() -> Result<String, String> {
     let a = ureq::AgentBuilder::new().timeout_connect(Duration::from_secs(10)).timeout(Duration::from_secs(40)).user_agent("Varco").build();
-    let t = a.get(URL).call().map_err(|e| e.to_string())?.into_string().map_err(|e| e.to_string())?;
-    if !t.contains("*vpn_servers") { return Err("risposta inattesa".into()); }
-    Ok(t)
+    let get = |u: &str| -> Result<String, String> {
+        let t = a.get(u).call().map_err(|e| e.to_string())?.into_string().map_err(|e| e.to_string())?;
+        if !t.contains("*vpn_servers") { return Err("risposta inattesa".into()); }
+        Ok(t)
+    };
+    // Il sito di VPN Gate a volte rifiuta la cifratura moderna usata da Varco: in quel caso uso l'indirizzo
+    // semplice. I server dell'elenco sono comunque di volontari non verificati, e Varco toglie sempre
+    // dai profili ogni comando pericoloso.
+    get(URL).or_else(|e| get(URL_PLAIN).map_err(|_| e))
 }
 
 pub fn parse(text: &str) -> Vec<Gate> {
