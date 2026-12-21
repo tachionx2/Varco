@@ -97,24 +97,28 @@ jobs:
         run: cargo build --quiet
       - name: OpenVPN e server gratuiti con il motore vero di Varco
         shell: pwsh
+        timeout-minutes: 15
         run: |
-          $v = "desktop\src-tauri\target\debug\varco.exe"
+          $v = (Resolve-Path "desktop\src-tauri\target\debug\varco.exe").Path
           $env:VARCO_DATA = "$env:RUNNER_TEMP\varco"
+          # Varco lascia OpenVPN acceso in sottofondo: l'uscita va in un file, così la prova non resta in attesa di OpenVPN
+          function V([string]$a) { cmd /c "`"$v`" --cli $a > `"$env:RUNNER_TEMP\out.txt`" 2>&1"; $script:rc = $LASTEXITCODE; Get-Content "$env:RUNNER_TEMP\out.txt" -Raw }
           # 1) server inesistente: errore chiaro e nessun processo rimasto acceso
           "client`ndev tun`nproto udp`nremote 192.0.2.1 1194`n<auth-user-pass>`nu`np`n</auth-user-pass>`n<ca>`nX`n</ca>`n" | Set-Content -Encoding ascii "$env:RUNNER_TEMP\finto.ovpn"
-          & $v --cli import "$env:RUNNER_TEMP\finto.ovpn"
-          $out = & $v --cli connect 2>&1 | Out-String
+          V "import `"$env:RUNNER_TEMP\finto.ovpn`""
+          $out = V "connect"
           $out
           if ($out -notmatch "non risponde|non riuscita") { throw "errore atteso" }
           if (Get-Process openvpn -ErrorAction SilentlyContinue) { throw "OpenVPN rimasto acceso" }
-          "OK   Windows: server spento gestito, nessun processo rimasto"
+          "OK   Windows: server irraggiungibile gestito, nessun processo rimasto"
           # 2) server gratuiti VPN Gate (dal vivo, dipendono da volontari: non bloccante)
-          $g = & $v --cli gates 2>&1 | Out-String; $g
-          if ($LASTEXITCODE -ne 0) { "AVVISO elenco VPN Gate non raggiungibile" } else {
-            $r = & $v --cli gate 2>&1 | Out-String; $r
-            $st = & $v --cli wait on 40 | Out-String; $st
+          $g = V "gates"; $g
+          if ($rc -ne 0) { "AVVISO elenco VPN Gate non raggiungibile" } else {
+            "OK   Windows: $g"
+            $r = V "gate"; $r
+            $st = V "wait on 40"; $st
             if ($st -match '"status":"on"' -and $st -match '"ip":\{') { "OK   Windows: collegato a un server gratuito: $r" } else { "AVVISO nessun server gratuito ha risposto ora" }
-            & $v --cli disconnect
+            V "disconnect"
             Start-Sleep 3
             if (Get-Process openvpn -ErrorAction SilentlyContinue) { throw "OpenVPN non spento" }
             "OK   Windows: OpenVPN spento correttamente"
