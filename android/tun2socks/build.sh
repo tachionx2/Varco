@@ -17,5 +17,5 @@ for a in arm64-v8a armeabi-v7a x86_64; do
   mkdir -p "$OUT/$a"
   cp "libs/$a/libhev-socks5-tunnel.so" "$OUT/$a/"
 done
-{ echo "hev-socks5-tunnel $VER — https://github.com/heiher/hev-socks5-tunnel"; echo; cat jni/License; } > "$OUT/NOTICE-TUN2SOCKS.txt"
+{ echo "hev-socks5-tunnel $VER — https://github.com/heiher/hev-socks5-tunnel"; echo; cat jni/LICENSE; } > "$OUT/NOTICE-TUN2SOCKS.txt"
 ls -la "$OUT"/*
