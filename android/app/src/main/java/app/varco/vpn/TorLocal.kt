@@ -199,15 +199,34 @@ object TorLocal {
     }
 
     // ---------- paesi di uscita (Onionoo, letto attraverso Tor stesso) ----------
+    @Volatile private var relaysCache: Pair<Long, org.json.JSONArray>? = null
+
     private fun onionoo(): org.json.JSONArray {
-        val url = URL("https://onionoo.torproject.org/details?type=relay&running=true&flag=Exit&fields=fingerprint,country,exit_probability")
+        relaysCache?.let { (t, r) -> if (System.currentTimeMillis() - t < 10 * 60_000) return r }
+        val url = URL("https://onionoo.torproject.org/details?type=relay&running=true&flag=Exit&fields=fingerprint,country,exit_probability,or_addresses,exit_addresses")
         val c = url.openConnection(proxy) as HttpURLConnection
         c.connectTimeout = 30_000
         c.readTimeout = 60_000
         try {
             if (c.responseCode !in 200..299) throw java.io.IOException("HTTP ${c.responseCode}")
-            return JSONObject(c.inputStream.bufferedReader().use { it.readText() }).getJSONArray("relays")
+            val r = JSONObject(c.inputStream.bufferedReader().use { it.readText() }).getJSONArray("relays")
+            relaysCache = System.currentTimeMillis() to r
+            return r
         } finally { c.disconnect() }
+    }
+
+    /** Paese di un'uscita Tor secondo l'elenco ufficiale dei nodi (i servizi web spesso non lo dicono per Tor). */
+    fun countryOfExit(ip: String): String? {
+        val r = onionoo()
+        for (i in 0 until r.length()) {
+            val o = r.getJSONObject(i)
+            val ex = o.optJSONArray("exit_addresses")
+            val or = o.optJSONArray("or_addresses")
+            val hit = (ex != null && (0 until ex.length()).any { ex.getString(it) == ip }) ||
+                (or != null && (0 until or.length()).any { or.getString(it).substringBeforeLast(':').trim('[', ']') == ip })
+            if (hit) return o.optString("country").uppercase().takeIf { it.length == 2 }
+        }
+        return null
     }
 
     fun countries(): Map<String, Int> {

@@ -322,6 +322,11 @@ object Vpn {
                 info = if (viaTor) Net.myIp(30_000, TorLocal.proxy) else Net.myIp()
                 if (info != null) break
             }
+            val got = info
+            if (viaTor && got != null && got.country.isBlank()) {
+                val cc = withContext(Dispatchers.IO) { runCatching { TorLocal.countryOfExit(got.ip) }.getOrNull() }
+                if (cc != null) info = got.copy(country = cc)
+            }
             val s = _state.value
             if (s.status != Status.ON && s.status != Status.ERROR) return@launch
             _state.update {
