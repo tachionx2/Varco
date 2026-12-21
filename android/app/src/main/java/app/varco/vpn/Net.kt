@@ -42,18 +42,30 @@ object Net {
 
     private suspend fun lookupIp(proxy: java.net.Proxy? = null): IpInfo? = withContext(Dispatchers.IO) {
         val t = if (proxy != null) 12_000 else 5000
-        runCatching {
+        val ipinfo = {
             val o = get("https://ipinfo.io/json", t, proxy)
             IpInfo(o.getString("ip"), o.optString("country"), o.optString("city"))
-        }.recoverCatching {
-            // Cloudflare: molto affidabile, risponde "ip=..." e "loc=XX" in testo semplice
+        }
+        val countryIs = {
+            val o = get("https://api.country.is/", t, proxy)
+            IpInfo(o.getString("ip"), o.optString("country"), "")
+        }
+        // Cloudflare: molto affidabile, risponde "ip=..." e "loc=XX" in testo semplice
+        // (per le uscite Tor scrive "T1" invece del paese)
+        val cloudflare = {
             val tr = getText("https://www.cloudflare.com/cdn-cgi/trace", t, proxy)
             val kv = tr.lines().mapNotNull { l -> l.split('=', limit = 2).takeIf { it.size == 2 }?.let { it[0] to it[1] } }.toMap()
             IpInfo(kv.getValue("ip"), kv["loc"].orEmpty(), "")
-        }.recoverCatching {
-            val o = get("https://api.country.is/", t, proxy)
-            IpInfo(o.getString("ip"), o.optString("country"), "")
-        }.getOrNull()
+        }
+        // Attraverso Tor ipinfo spesso rifiuta: prima il servizio che indica comunque il paese vero
+        val order = if (proxy != null) listOf(countryIs, ipinfo, cloudflare) else listOf(ipinfo, cloudflare, countryIs)
+        var fallback: IpInfo? = null
+        for (f in order) {
+            val r = runCatching { f() }.getOrNull() ?: continue
+            if (r.country.matches(Regex("[A-Za-z]{2}")) && !r.country.equals("T1", true)) return@withContext r.copy(country = r.country.uppercase())
+            if (fallback == null) fallback = r.copy(country = "")
+        }
+        fallback
     }
 
     /** Pannello del proprio server (solo dentro il tunnel): GET o POST, risposta JSON. */
