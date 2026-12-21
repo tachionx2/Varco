@@ -102,7 +102,14 @@ jobs:
           $v = (Resolve-Path "desktop\src-tauri\target\debug\varco.exe").Path
           $env:VARCO_DATA = "$env:RUNNER_TEMP\varco"
           # Varco lascia OpenVPN acceso in sottofondo: l'uscita va in un file, così la prova non resta in attesa di OpenVPN
-          function V([string]$a) { cmd /c "`"$v`" --cli $a > `"$env:RUNNER_TEMP\out.txt`" 2>&1"; $script:rc = $LASTEXITCODE; Get-Content "$env:RUNNER_TEMP\out.txt" -Raw }
+          $env:VARCO_OUT = "$env:RUNNER_TEMP\out.txt"
+          function V([string]$a) {
+            Remove-Item $env:VARCO_OUT -ErrorAction SilentlyContinue
+            $p = Start-Process -FilePath $v -ArgumentList "--cli $a" -WindowStyle Hidden -PassThru
+            if (-not $p.WaitForExit(400000)) { $p.Kill(); throw "Varco bloccato su: $a" }
+            $t = Get-Content $env:VARCO_OUT -Raw
+            $script:rc = [int]($t.Split("`n")[0]); return ($t.Substring($t.IndexOf("`n") + 1))
+          }
           # 1) server inesistente: errore chiaro e nessun processo rimasto acceso
           "client`ndev tun`nproto udp`nremote 192.0.2.1 1194`n<auth-user-pass>`nu`np`n</auth-user-pass>`n<ca>`nX`n</ca>`n" | Set-Content -Encoding ascii "$env:RUNNER_TEMP\finto.ovpn"
           V "import `"$env:RUNNER_TEMP\finto.ovpn`""

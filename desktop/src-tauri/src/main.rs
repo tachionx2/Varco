@@ -733,7 +733,12 @@ mod gui {
 
 // ================================================================== riga di comando (test automatici)
 fn cli(args: &[String]) -> i32 {
-    match cli_run(args) { Ok(m) => { println!("{}", m); 0 } Err(e) => { eprintln!("{}", e); 1 } }
+    let (code, text) = match cli_run(args) { Ok(m) => (0, m), Err(e) => (1, e) };
+    // Prove su Windows: risultato su file (OpenVPN resta acceso in sottofondo e terrebbe aperta la console)
+    if let Ok(f) = std::env::var("VARCO_OUT") {
+        let _ = std::fs::write(f, format!("{}\n{}", code, text));
+    } else if code == 0 { println!("{}", text); } else { eprintln!("{}", text); }
+    code
 }
 
 fn cli_run(args: &[String]) -> Result<String, String> {
