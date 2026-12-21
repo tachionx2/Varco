@@ -273,7 +273,11 @@ impl Ctrl {
         let name = s.name.clone();
         let needs_geo = s.country.is_empty();
         let cfg = s.config.clone();
-        self.with(|i| i.settings.upsert(vec![s]));
+        // il server appena aggiunto diventa quello scelto (l'utente l'ha aggiunto per usarlo)
+        self.with(|i| {
+            i.settings.upsert(vec![s]);
+            i.settings.selected = i.settings.servers.iter().find(|x| x.config.trim() == cfg.trim()).map(|x| x.id.clone());
+        });
         self.save();
         self.notify();
         if needs_geo {

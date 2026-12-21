@@ -153,12 +153,13 @@ jobs:
           printf '#!/bin/sh\n[ "$(sed -n 1p "$1")" = prova ] && [ "$(sed -n 2p "$1")" = "s3gr3ta pass" ]\n' > check.sh; chmod 755 check.sh
           printf 'port 1194\nlocal 127.0.0.1\nproto udp\ndev tun\nca %s/ca.crt\ncert %s/s.crt\nkey %s/s.key\ndh none\ntopology subnet\nserver 10.88.0.0 255.255.255.0\npush "dhcp-option DNS 9.9.9.9"\nverify-client-cert none\nusername-as-common-name\nscript-security 2\nauth-user-pass-verify %s/check.sh via-file\ntmp-dir %s\nverb 3\n' "$P" "$P" "$P" "$P" "$P" > server.conf
           sudo "$OV" --config server.conf --daemon --log "$P/srv.log" --writepid "$P/srv.pid"
-          sleep 3; grep -q "Initialization Sequence Completed" srv.log || { cat srv.log; exit 1; }
+          sleep 3; sudo grep -q "Initialization Sequence Completed" srv.log || { sudo cat srv.log; exit 1; }
           SVC=$(networksetup -listallnetworkservices | sed -n 2p | sed 's/^\*//'); BEFORE=$(networksetup -getdnsservers "$SVC")
           client() { printf 'client\nproto udp\nremote 127.0.0.1 1194\nnobind\nremote-cert-tls server\nup "/usr/bin/touch /tmp/hook-ovpn"\n<ca>\n%s\n</ca>\n<auth-user-pass>\nprova\n%s\n</auth-user-pass>\n' "$(cat ca.crt)" "$1"; }
           if client sbagliata | sudo "$H" ovpn-up 2>err.txt; then echo "doveva fallire"; exit 1; fi
+          cat err.txt
           grep -q AUTH_FAILED err.txt || { echo "FAIL macOS: password sbagliata riconosciuta"; exit 1; }; echo "OK   macOS: password sbagliata riconosciuta"
-          client "s3gr3ta pass" | sudo "$H" ovpn-up
+          client "s3gr3ta pass" | sudo "$H" ovpn-up || { sudo cat /var/run/varco/ovpn.log; exit 1; }
           test "$(sudo "$H" status)" = up || { echo "FAIL macOS: OpenVPN connesso"; exit 1; }; echo "OK   macOS: OpenVPN connesso"
           test ! -e /tmp/hook-ovpn || { echo "FAIL macOS: comando del profilo ignorato"; exit 1; }; echo "OK   macOS: comando del profilo ignorato"
           networksetup -getdnsservers "$SVC" | grep -q 9.9.9.9 || { echo "FAIL macOS: DNS del tunnel applicato"; exit 1; }; echo "OK   macOS: DNS del tunnel applicato"
