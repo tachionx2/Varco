@@ -125,7 +125,7 @@ class VultrClient(private val apiKey: String, private val base: String = "https:
 # Varco: server WireGuard a ore (creato dall'app, cancellato quando ti scolleghi)
 export DEBIAN_FRONTEND=noninteractive
 systemctl stop unattended-upgrades apt-daily.timer apt-daily-upgrade.timer 2>/dev/null || true
-for i in ${'$'}(seq 1 60); do apt-get update -qq && apt-get install -y -qq wireguard-tools iptables python3-minimal >/dev/null && break; sleep 3; done
+for i in ${'$'}(seq 1 60); do apt-get update -qq && apt-get install -y -qq iproute2 wireguard-tools iptables python3-minimal >/dev/null && break; sleep 3; done
 IF=${'$'}(ip -4 route show default | awk '{print ${'$'}5; exit}')
 umask 077; mkdir -p /etc/wireguard
 cat > /etc/wireguard/wg0.conf <<EOF
