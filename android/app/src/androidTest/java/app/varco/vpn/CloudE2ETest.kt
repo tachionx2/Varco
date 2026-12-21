@@ -58,13 +58,14 @@ class CloudE2ETest {
         assertEquals("cloud", s.source)
         assertEquals("IT", s.country)
         assertEquals("Milan (a ore)", s.name)
-        val m = mock()
-        assertEquals(1, m.getInt("created"))
-        assertEquals(2284, m.getInt("os_id"))
         log("server a ore collegato: ${Vpn.state.value.ip}")
 
         Vpn.disconnect()
         waitFor("tunnel spento", 15) { !vpnActive() }
+        // l'API finta si raggiunge solo fuori dal tunnel (dentro, tutto va al server a ore)
+        val m = mock()
+        assertEquals(1, m.getInt("created"))
+        assertEquals("Ubuntu 24.04 più recente", 2284, m.getInt("os_id"))
         waitFor("server cancellato alla disconnessione", 30) { mock().getInt("deleted") == 1 && Vpn.store.servers.none { it.source == "cloud" } }
         log("disconnesso: server cancellato da Vultr e dall'elenco")
         assertNotNull(Vpn.state.value)
