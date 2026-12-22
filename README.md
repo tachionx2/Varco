@@ -83,7 +83,7 @@ Gli installatori si scaricano dalla release **desktop-latest**.
 
 Tocca la posizione per scegliere il server, in tre schede:
 - **I miei**: i tuoi server (file `.conf` di `install.sh`) e le VPN di lavoro/università (`.conf` WireGuard o `.ovpn` OpenVPN, con nome utente e password inseriti con ✎);
-- **Gratuiti**: server di volontari VPN Gate divisi per paese; se uno non risponde Varco ne prova da solo altri due;
+- **Gratuiti**: server di volontari VPN Gate divisi per paese. Varco accumula gli elenchi delle ultime ore (più paesi e più server), scarta subito quelli che non rispondono e, se uno è pieno, ne prova da solo altri fino a quattro;
 - **A ore**: un server tuo nella città che scegli (anche Milano), creato con la tua chiave Vultr, circa 0,7 centesimi di dollaro l'ora, **cancellato da solo quando ti scolleghi**.
 Con un profilo "Tor sopra la VPN" compare la scelta del **paese di uscita Tor**, senza comandi.
 La finestra si chiude nell'area di notifica: da lì Connetti, Pausa 15 min / 1 ora ed Esci.
@@ -92,7 +92,9 @@ Le app non sono ancora firmate digitalmente:
 - su Windows clicca "Ulteriori informazioni" → "Esegui comunque";
 - su macOS fai clic destro sull'app → Apri.
 
-Sicurezza: i comandi contenuti nei profili (`PostUp` e simili) vengono sempre ignorati.
+Sicurezza: i comandi contenuti nei profili (`PostUp`, `up`, `plugin` e simili) vengono sempre ignorati, anche se scritti con trucchi (virgolette, blocchi chiusi a metà). I profili dei server gratuiti, che arrivano da sconosciuti, passano da regole rigide: restano solo le direttive conosciute e innocue.
+
+Blocco pubblicità via DNS: vale quando tutto il traffico passa dalla VPN (server tuoi, gratuiti, a ore, Tor). Le VPN di lavoro o università importate tengono il DNS del loro server, che serve per i nomi interni.
 
 ## Cosa fa l'estensione
 

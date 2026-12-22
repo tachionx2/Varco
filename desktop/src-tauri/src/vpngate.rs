@@ -112,13 +112,28 @@ fn download() -> Result<String, String> {
         if !t.contains("*vpn_servers") { return Err("risposta inattesa".into()); }
         Ok(t)
     };
-    // Il sito di VPN Gate a volte rifiuta la cifratura moderna usata da Varco: in quel caso uso l'indirizzo
-    // semplice. I server dell'elenco sono comunque di volontari non verificati, e Varco toglie sempre
-    // dai profili ogni comando pericoloso.
-    get(URL).or_else(|e| {
-        eprintln!("vpngate: https non riuscito ({}), provo l'indirizzo semplice", e);
+    // Il sito di VPN Gate rifiuta la cifratura moderna usata da Varco: in quel caso chiedo l'elenco, sempre
+    // in https, al programma di sistema "curl" (presente in Windows 10/11 e macOS, quasi sempre su Linux).
+    // Solo se manca anche quello uso l'indirizzo semplice: i profili dell'elenco passano comunque
+    // dalle regole rigide di Varco, che lasciano solo direttive innocue.
+    get(URL).or_else(|e| system_curl().ok_or(e)).or_else(|e| {
+        eprintln!("vpngate: https non riuscito ({}), uso l'indirizzo semplice", e);
         get(URL_PLAIN).map_err(|_| e)
     })
+}
+
+fn system_curl() -> Option<String> {
+    let mut cmd = std::process::Command::new(if cfg!(windows) { "curl.exe" } else { "curl" });
+    cmd.args(["-fsS", "--max-time", "40", "-A", "Varco", URL])
+        .stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // nessuna finestra nera
+    }
+    let out = cmd.output().ok()?;
+    let t = String::from_utf8_lossy(&out.stdout).to_string();
+    (out.status.success() && t.contains("*vpn_servers")).then_some(t)
 }
 
 pub fn parse(text: &str) -> Vec<Gate> {
