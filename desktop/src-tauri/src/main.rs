@@ -169,6 +169,8 @@ impl Ctrl {
                 Ok(())
             }
             Err(e) => {
+                // i server gratuiti rispondono "accesso rifiutato" quando sono pieni
+                let e = if srv.source == "vpngate" && e.contains("password") { "questo server gratuito è pieno o limitato".to_string() } else { e };
                 let msg = format!("Connessione non riuscita: {}", e);
                 self.with(|i| { i.status = Status::Off; i.error = Some(msg.clone()); i.settings.want_connected = false; });
                 self.save();
@@ -370,7 +372,7 @@ impl Ctrl {
         self.progress(Some("Cerco un server che risponde…".into()));
         let mut tries = vpngate::alive(&cands);
         if tries.is_empty() { tries = cands; }
-        tries.truncate(3);
+        tries.truncate(4);
         self.progress(None);
         let mut last = String::new();
         for (n, g) in tries.iter().enumerate() {
@@ -790,6 +792,12 @@ fn cli_run(args: &[String]) -> Result<String, String> {
         Some("creds") => {
             let id = c.state().selected.unwrap_or_default();
             c.set_credentials(&id, args.get(1).map(String::as_str).unwrap_or(""), args.get(2).map(String::as_str));
+            Ok("ok".into())
+        }
+        // solo per le prove automatiche: tratta il server scelto come un server gratuito (regole rigide, DNS anti-pubblicità)
+        Some("mark-free") => {
+            c.with(|i| { let sel = i.settings.selected_server().map(|s| s.id.clone()); if let Some(s) = i.settings.servers.iter_mut().find(|s| Some(&s.id) == sel.as_ref()) { s.source = "vpngate".into(); } });
+            c.save();
             Ok("ok".into())
         }
         Some("gates") => c.gate_list(false).map(|l| {

@@ -408,7 +408,7 @@ object Vpn {
             val cands = (listOf(g) + alternatives.filter { it.ip != g.ip }).take(8)
             _state.update { it.copy(status = Status.CONNECTING, error = null, ip = null) }
             progress("Cerco un server che risponde…")
-            val tries = runCatching { VpnGate.alive(cands) }.getOrDefault(cands).ifEmpty { cands }.take(3)
+            val tries = runCatching { VpnGate.alive(cands) }.getOrDefault(cands).ifEmpty { cands }.take(4)
             progress(null)
             for ((i, cand) in tries.withIndex()) {
                 val s = cand.toServer()

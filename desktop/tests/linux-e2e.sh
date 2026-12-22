@@ -125,7 +125,13 @@ $BIN --cli connect >/dev/null || { tail -20 /run/varco/ovpn.log; fail "connect O
 ST=$($BIN --cli wait on 60); grep -q '"status":"on"' <<<"$ST" && grep -q '"ip":{' <<<"$ST" || { tail -20 /run/varco/ovpn.log; fail "OpenVPN verificato: $ST"; }
 ok "OpenVPN connesso e verificato: $(echo "$ST" | grep -o '"ip":{[^}]*}')"
 [ ! -e /tmp/varco-ovpn-hook ] && ok "comando 'up' del profilo NON eseguito (sicurezza)" || fail "comando del profilo eseguito!"
-B=$(getent ahostsv4 pagead2.googlesyndication.com | awk 'NR==1{print $1}'); [ -z "$B" ] || [ "$B" = "0.0.0.0" ] && ok "OpenVPN: pubblicità bloccata ($B)" || fail "OpenVPN adblock: $B"
+# VPN di lavoro/università: resta il DNS dato dal loro server (serve per i nomi interni)
+grep -q "nameserver 1.1.1.1" /etc/resolv.conf && ok "OpenVPN importato: DNS del suo server rispettato" || { cat /etc/resolv.conf; fail "DNS del server OpenVPN"; }
+# Server gratuiti (sconosciuti): regole rigide sul profilo e DNS anti-pubblicità
+$BIN --cli mark-free >/dev/null
+$BIN --cli connect >/dev/null || { tail -20 /run/varco/ovpn.log; fail "connect OpenVPN (regole rigide)"; }
+ST=$($BIN --cli wait on 60); grep -q '"status":"on"' <<<"$ST" && grep -q '"ip":{' <<<"$ST" || { tail -20 /run/varco/ovpn.log; fail "OpenVPN rigido: $ST"; }
+B=$(getent ahostsv4 pagead2.googlesyndication.com | awk 'NR==1{print $1}'); [ -z "$B" ] || [ "$B" = "0.0.0.0" ] && ok "server gratuito: profilo con regole rigide collegato, pubblicità bloccata ($B)" || fail "OpenVPN adblock: $B"
 grep -q pausa <<<"$($BIN --cli pause 1)" || fail "pausa OpenVPN"
 [ ! -e /sys/class/net/vovpn ] && ok "OpenVPN in pausa: tunnel spento" || fail "pausa OpenVPN"
 ST=$($BIN --cli wait on 120); grep -q '"status":"on"' <<<"$ST" && [ -e /sys/class/net/vovpn ] && ok "OpenVPN: ripresa automatica" || fail "ripresa OpenVPN: $ST"
@@ -153,6 +159,9 @@ unset VARCO_VULTR_BASE
 if G=$($BIN --cli gates 2>&1); then
   ok "VPN Gate: $G"
   if R=$(T=300 $BIN --cli gate 2>&1) && grep -q '"status":"on"' <<<"$($BIN --cli wait on 40)"; then ok "VPN Gate: $R"; else echo "AVVISO VPN Gate: nessun server ha risposto ora ($R)"; fi
+  echo "--- profilo originale del sito (senza chiavi):"; cut -f2- "$VARCO_DATA/vpngate-pool.csv" | head -1 | cut -d, -f15 | base64 -d 2>/dev/null | tr -d '\r' | grep -vE '^(#|;|$)|^[A-Za-z0-9+/=]{20,}$' | head -40 || true
+  echo "--- profilo usato da Varco (senza chiavi):"; grep -vE '^[A-Za-z0-9+/=]{20,}$' /run/varco/ovpn.conf 2>/dev/null | head -40 || true
+  echo "--- registro OpenVPN:"; tail -25 /run/varco/ovpn.log 2>/dev/null | cut -c1-220 || true
   $BIN --cli disconnect >/dev/null || true
 else
   echo "AVVISO VPN Gate non raggiungibile: $G"
