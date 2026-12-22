@@ -542,11 +542,12 @@ def set_exit(cc):
                     open(p, "w").write(t)
             except OSError:
                 pass
-        # riavvio: i nuovi percorsi usano subito il paese scelto
+        # Tor rilegge la configurazione senza fermarsi (i nuovi percorsi usano subito il paese scelto,
+        # nessuna interruzione per chi è collegato); se non è in funzione, lo avvio.
         if os.path.isdir("/run/systemd/system"):
-            subprocess.run(["systemctl", "restart", "tor@default"], check=False)
-        else:
-            subprocess.run(["pkill", "-x", "tor"], check=False)
+            if subprocess.run(["systemctl", "reload", "tor@default"], check=False).returncode != 0:
+                subprocess.run(["systemctl", "restart", "tor@default"], check=False)
+        elif subprocess.run(["pkill", "-HUP", "-x", "tor"], check=False).returncode != 0:
             time.sleep(1)
             os.makedirs("/run/tor", exist_ok=True)
             subprocess.run(["chown", "debian-tor:debian-tor", "/run/tor"], check=False)
