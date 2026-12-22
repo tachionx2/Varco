@@ -21,6 +21,9 @@ object Net {
         c.readTimeout = timeoutMs
         c.useCaches = false
         c.setRequestProperty("Accept", "application/json")
+        // Sempre una connessione nuova: una connessione tenuta aperta mostrerebbe ancora l'uscita di prima
+        // (per esempio dopo aver cambiato il paese di uscita di Tor).
+        c.setRequestProperty("Connection", "close")
         try {
             if (c.responseCode !in 200..299) throw java.io.IOException("HTTP ${c.responseCode}")
             return c.inputStream.bufferedReader().use { it.readText() }

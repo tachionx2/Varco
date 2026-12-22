@@ -36,6 +36,7 @@ class TorE2ETest {
     private fun isTor(): Boolean {
         val c = URL("https://check.torproject.org/api/ip").openConnection(TorLocal.proxy) as HttpURLConnection
         c.connectTimeout = 30_000; c.readTimeout = 30_000
+        c.setRequestProperty("Connection", "close")
         return try { JSONObject(c.inputStream.bufferedReader().readText()).optBoolean("IsTor") } finally { c.disconnect() }
     }
 
@@ -69,7 +70,9 @@ class TorE2ETest {
         log("paesi di uscita: ${countries.size} (DE=${countries["DE"]}, NL=${countries["NL"]})")
         assertTrue("elenco paesi", countries.size > 10)
         val cc = listOf("DE", "NL", "US", "FR").first { (countries[it] ?: 0) > 5 }
+        val t0 = System.currentTimeMillis()
         assertNull(Vpn.setTorExit(cc))
+        log("cambio di uscita applicato in ${System.currentTimeMillis() - t0} ms")
         waitFor("verificato dopo il cambio di uscita", 120) { Vpn.state.value.status == Status.ON && Vpn.state.value.ip != null }
         log("uscita in $cc: ${Vpn.state.value.ip}")
         assertEquals("uscita nel paese scelto", cc, Vpn.state.value.ip!!.country.uppercase())
