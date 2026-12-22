@@ -118,19 +118,57 @@ object TorLocal {
         runCatching { ctx.stopService(Intent(ctx, TorService::class.java)) }
     }
 
+    /**
+     * Cambia impostazioni a Tor acceso, dal suo canale di controllo (niente riavvio: pochi secondi invece di decine).
+     * Restituisce false se il canale non è disponibile.
+     */
+    private fun control(ctx: Context, f: (net.freehaven.tor.control.TorControlConnection) -> Unit): Boolean {
+        val latch = java.util.concurrent.CountDownLatch(1)
+        var svc: TorService? = null
+        val conn = object : android.content.ServiceConnection {
+            override fun onServiceConnected(n: android.content.ComponentName?, b: android.os.IBinder?) {
+                svc = (b as? TorService.LocalBinder)?.service
+                latch.countDown()
+            }
+            override fun onServiceDisconnected(n: android.content.ComponentName?) {}
+        }
+        if (!runCatching { ctx.bindService(Intent(ctx, TorService::class.java), conn, 0) }.getOrDefault(false)) return false
+        return try {
+            if (!latch.await(3, java.util.concurrent.TimeUnit.SECONDS)) return false
+            val c = svc?.torControlConnection ?: return false
+            f(c)
+            true
+        } catch (e: Exception) {
+            android.util.Log.w("VARCO", "controllo Tor: $e")
+            false
+        } finally {
+            runCatching { ctx.unbindService(conn) }
+        }
+    }
+
+    /** Applica le uscite scelte a Tor acceso. */
+    private fun applyExits(ctx: Context, fps: List<String>): Boolean = control(ctx) { c ->
+        if (fps.isEmpty()) c.resetConf(listOf("ExitNodes", "StrictNodes"))
+        else c.setConf(listOf("ExitNodes " + fps.joinToString(",") { "$$it" }, "StrictNodes 1"))
+        c.signal("NEWNYM") // le nuove connessioni usano subito percorsi nuovi
+    }
+
     /** Collega: Tor, poi la VPN di Android verso Tor. Restituisce un errore o null. */
     suspend fun start(ctx: Context, exitCc: String, adblock: Boolean, excluded: Set<String>, progress: (String) -> Unit): String? =
         withContext(Dispatchers.IO) {
             if (!componentsReady()) return@withContext "Componente Tor non incluso in questa versione dell'app"
+            appCtx = ctx.applicationContext
             stopTunnel()
             val svc = TorVpnService.obtain(ctx) ?: return@withContext "Servizio VPN di Android non disponibile"
             progress("Mi collego alla rete Tor (la prima volta può volerci un minuto)…")
-            startTor(ctx, emptyList())?.let { stopTor(ctx); return@withContext it }
-            if (exitCc.isNotBlank()) {
+            // Paese già scelto in passato: le sue uscite sono in memoria sul telefono, Tor parte una volta sola.
+            val known = if (exitCc.isBlank()) emptyList() else runCatching { exitsIn(exitCc, diskOnly = true) }.getOrDefault(emptyList())
+            startTor(ctx, known)?.let { stopTor(ctx); return@withContext it }
+            if (exitCc.isNotBlank() && known.isEmpty()) {
                 progress("Scelgo le uscite Tor in ${countryName(exitCc)}…")
                 val fps = runCatching { exitsIn(exitCc) }.getOrDefault(emptyList())
                 if (fps.isEmpty()) { stopTor(ctx); return@withContext "Nessuna uscita Tor disponibile ora in ${countryName(exitCc)}: scegli un altro paese." }
-                startTor(ctx, fps)?.let { stopTor(ctx); return@withContext it }
+                if (!applyExits(ctx, fps)) startTor(ctx, fps)?.let { stopTor(ctx); return@withContext it }
             }
             progress("Avvio la protezione…")
             val port = if (adblock) {
@@ -174,6 +212,8 @@ object TorLocal {
                 stopAll(ctx); return@withContext "Avvio del tunnel non riuscito"
             }
             active = true
+            // tengo aggiornata la copia dell'elenco delle uscite per i prossimi avvii
+            if (exitCc.isNotBlank()) Thread { runCatching { onionoo() } }.start()
             null
         }
 
@@ -181,7 +221,7 @@ object TorLocal {
     suspend fun setExit(ctx: Context, cc: String): String? = withContext(Dispatchers.IO) {
         val fps = if (cc.isBlank()) emptyList() else runCatching { exitsIn(cc) }.getOrElse { return@withContext "Elenco delle uscite non disponibile: ${it.message}" }
         if (cc.isNotBlank() && fps.isEmpty()) return@withContext "Nessuna uscita Tor disponibile ora in ${countryName(cc)}"
-        startTor(ctx, fps)
+        if (applyExits(ctx, fps)) null else startTor(ctx, fps)
     }
 
     private fun stopTunnel() {
@@ -200,18 +240,28 @@ object TorLocal {
 
     // ---------- paesi di uscita (Onionoo, letto attraverso Tor stesso) ----------
     @Volatile private var relaysCache: Pair<Long, org.json.JSONArray>? = null
+    @Volatile private var appCtx: Context? = null
+    private fun diskCache(): File? = appCtx?.let { File(it.filesDir, "tor-exits.json") }
 
-    private fun onionoo(): org.json.JSONArray {
-        relaysCache?.let { (t, r) -> if (System.currentTimeMillis() - t < 10 * 60_000) return r }
+    /** Elenco delle uscite: memoria (10 minuti), poi rete attraverso Tor, poi copia sul telefono (fino a 3 giorni). */
+    private fun onionoo(diskOnly: Boolean = false): org.json.JSONArray {
+        relaysCache?.let { (t, r) -> if (diskOnly || System.currentTimeMillis() - t < 10 * 60_000) return r }
+        val disk = { diskCache()?.takeIf { it.exists() && System.currentTimeMillis() - it.lastModified() < 3 * 86_400_000L }
+            ?.let { f -> runCatching { JSONObject(f.readText()).getJSONArray("relays") }.getOrNull() } }
+        if (diskOnly) return disk() ?: org.json.JSONArray()
         val url = URL("https://onionoo.torproject.org/details?type=relay&running=true&flag=Exit&fields=fingerprint,country,exit_probability,or_addresses,exit_addresses")
         val c = url.openConnection(proxy) as HttpURLConnection
         c.connectTimeout = 30_000
         c.readTimeout = 60_000
         try {
             if (c.responseCode !in 200..299) throw java.io.IOException("HTTP ${c.responseCode}")
-            val r = JSONObject(c.inputStream.bufferedReader().use { it.readText() }).getJSONArray("relays")
+            val text = c.inputStream.bufferedReader().use { it.readText() }
+            val r = JSONObject(text).getJSONArray("relays")
             relaysCache = System.currentTimeMillis() to r
+            runCatching { diskCache()?.writeText(text) }
             return r
+        } catch (e: Exception) {
+            return disk() ?: throw e
         } finally { c.disconnect() }
     }
 
@@ -239,8 +289,8 @@ object TorLocal {
         return out
     }
 
-    private fun exitsIn(cc: String): List<String> {
-        val r = onionoo()
+    private fun exitsIn(cc: String, diskOnly: Boolean = false): List<String> {
+        val r = onionoo(diskOnly)
         return (0 until r.length()).map { r.getJSONObject(it) }
             .filter { it.optString("country").equals(cc, ignoreCase = true) }
             .sortedByDescending { it.optDouble("exit_probability", 0.0) }

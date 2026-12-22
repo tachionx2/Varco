@@ -51,7 +51,11 @@ if [ -n "${script_type:-}" ] && [ "${dev:-}" = "$OVDEV" ]; then
   for i in $(seq 1 30); do
     v=$(eval "echo \"\${foreign_option_$i:-}\"")
     [ -z "$v" ] && continue
-    case "$v" in "dhcp-option DNS "*) dns="$dns ${v#dhcp-option DNS }" ;; esac
+    case "$v" in "dhcp-option DNS "*) ;; *) continue ;; esac
+    d=${v#dhcp-option DNS }
+    # solo indirizzi veri: il valore arriva dal server
+    case "$d" in ""|*[!0-9a-fA-F:.]*) continue ;; esac
+    dns="$dns $d"
   done
   if [ "$script_type" = up ] && [ -n "${dns// /}" ]; then
     if [ "$DNSMODE" = resolvconf ] && command -v resolvectl >/dev/null 2>&1 && resolvectl status >/dev/null 2>&1; then
@@ -127,7 +131,12 @@ case "${1:-}" in
     command -v openvpn >/dev/null || { echo "Manca OpenVPN: installa il pacchetto openvpn" >&2; exit 2; }
     tmp=$(mktemp); trap 'rm -f "$tmp"' EXIT
     # di nuovo per sicurezza: nessun comando esterno, nessun file scritto altrove
-    head -c 65536 | tr -d '\r' | grep -viE '^[[:space:]]*-{0,2}(up|down|route-up|route-pre-down|ipchange|tls-verify|auth-user-pass-verify|client-connect|client-disconnect|learn-address|plugin|script-security|daemon|log|log-append|writepid|management[a-z-]*|dev|dev-type|dev-node|cd|chroot|user|group|status|config|tmp-dir|setenv)([[:space:]]|$)' >"$tmp" || true
+    head -c 65536 | tr -d '\r\000' | awk -v q="'" '
+      # Il nome della direttiva si confronta come lo legge OpenVPN (senza virgolette e barre rovesciate):
+      # niente comandi esterni, codice caricato, file scritti altrove.
+      { t = $1; gsub("[\"\\\\" q "]", "", t); t = tolower(t); sub(/^--/, "", t)
+        if (t ~ /^(up|down|route-up|route-pre-down|ipchange|tls-verify|auth-user-pass-verify|client-connect|client-disconnect|learn-address|plugin|script-security|daemon|log|log-append|writepid|management.*|dev|dev-type|dev-node|cd|chroot|user|group|status|config|tmp-dir|setenv|iproute|pkcs11-providers|pkcs11-id-management|providers|engine|replay-persist|dns-updown|tls-export-cert|up-restart|mode|server|server-bridge|tls-server|client-config-dir|ifconfig-pool-persist|tls-crypt-v2-verify|setcon|syslog|echo)$/) next
+        print }' >"$tmp" || true
     grep -qiE '^[[:space:]]*remote[[:space:]]' "$tmp" || { echo "Profilo OpenVPN non valido" >&2; exit 2; }
     ovpn_stop
     if [ -e /sys/class/net/$IF ]; then wg-quick down $IF >/dev/null 2>&1 || ip link del $IF 2>/dev/null || true; restore_dns; fi

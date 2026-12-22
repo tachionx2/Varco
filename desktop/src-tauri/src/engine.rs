@@ -164,6 +164,11 @@ mod imp {
         Ok(())
     }
 
+    /// La cartella con profili e password è leggibile solo dagli amministratori e dal sistema.
+    fn harden(d: &std::path::Path) {
+        let _ = run(Command::new("icacls").arg(d).args(["/inheritance:r", "/grant:r", "*S-1-5-32-544:(OI)(CI)F", "/grant:r", "*S-1-5-18:(OI)(CI)F"]), None);
+    }
+
     fn conf_path() -> PathBuf {
         let base = std::env::var("ProgramData").unwrap_or_else(|_| r"C:\ProgramData".into());
         PathBuf::from(base).join("Varco").join(format!("{}.conf", TUNNEL))
@@ -175,6 +180,7 @@ mod imp {
         let _ = down();
         let p = conf_path();
         std::fs::create_dir_all(p.parent().unwrap()).map_err(|e| e.to_string())?;
+        harden(p.parent().unwrap());
         std::fs::write(&p, conf).map_err(|e| format!("Non posso scrivere il profilo: {}", e))?;
         run(Command::new(&exe).arg("/installtunnelservice").arg(&p), None)?;
         // il servizio parte in pochi secondi
@@ -252,6 +258,7 @@ mod imp {
         let _ = down();
         let d = dir();
         std::fs::create_dir_all(&d).map_err(|e| e.to_string())?;
+        harden(&d);
         let pw = format!("{:x}{:x}", crate::core::now_ms(), std::process::id());
         std::fs::write(d.join("mgmt.pw"), &pw).map_err(|e| e.to_string())?;
         std::fs::write(d.join("ovpn.conf"), conf).map_err(|e| format!("Non posso scrivere il profilo: {}", e))?;

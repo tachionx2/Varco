@@ -154,7 +154,10 @@ impl Ctrl {
         self.notify();
         let res = if srv.is_ovpn() {
             let dns: Vec<&str> = core::ADBLOCK_DNS.split(',').map(str::trim).collect();
-            engine::up_ovpn(&ovpn::prepare(&srv.config, &srv.user, &srv.pass, adblock.then_some(&dns[..])))
+            // Server gratuiti: profilo di sconosciuti (regole rigide) e DNS anti-pubblicità.
+            // VPN di lavoro/università: resta il loro DNS, che serve per i nomi interni.
+            let free = srv.source == "vpngate";
+            engine::up_ovpn(&ovpn::prepare(&srv.config, &srv.user, &srv.pass, (adblock && free).then_some(&dns[..]), free))
         } else {
             engine::up(&build_config(&srv, adblock))
         };
@@ -211,12 +214,13 @@ impl Ctrl {
     /// Controlla ogni secondo: fine pausa e tunnel caduto dall'esterno.
     fn start_ticker(&self) {
         let c = self.clone();
-        std::thread::spawn(move || loop {
+        std::thread::spawn(move || for n in 0u64.. {
             std::thread::sleep(Duration::from_secs(1));
             let (paused_done, status) = c.with(|i| (i.status == Status::Paused && i.settings.paused_until <= now_ms(), i.status));
             if paused_done {
                 let _ = c.connect();
-            } else if status == Status::On && !engine::is_up() {
+            // il controllo del tunnel ogni 3 secondi basta (su Windows avvia un programma di sistema)
+            } else if status == Status::On && n % 3 == 0 && !engine::is_up() {
                 // spento da fuori (altra VPN, servizio fermato): lo segnalo invece di fingere di essere protetti
                 c.with(|i| { i.status = Status::Error; i.error = Some("La VPN si è spenta. Tocca Riprova per riattivarla.".into()); i.ip = None; });
                 c.notify();
@@ -334,8 +338,8 @@ impl Ctrl {
 
     pub fn set_credentials(&self, id: &str, user: &str, pass: Option<&str>) {
         self.with(|i| if let Some(s) = i.settings.servers.iter_mut().find(|s| s.id == id) {
-            s.user = user.trim().chars().take(200).collect();
-            if let Some(p) = pass { s.pass = p.chars().take(200).collect(); }
+            s.user = user.trim().chars().filter(|c| !c.is_control()).take(200).collect();
+            if let Some(p) = pass { s.pass = p.chars().filter(|c| !c.is_control()).take(200).collect(); }
             if s.user.is_empty() { s.pass.clear(); }
         });
         self.save();
@@ -359,8 +363,15 @@ impl Ctrl {
     pub fn gate_connect(&self, ip: &str) -> Result<(), String> {
         let gates = self.with(|i| i.gates.clone());
         let Some(first) = gates.iter().find(|g| g.ip == ip).cloned() else { return Err("Server non più in elenco: aggiorna".into()) };
-        let mut tries = vec![first.clone()];
-        tries.extend(gates.iter().filter(|g| g.country == first.country && g.ip != first.ip).take(2).cloned());
+        // candidati: quello scelto e i migliori dello stesso paese; scarto subito quelli che non rispondono
+        let mut cands = vec![first.clone()];
+        cands.extend(gates.iter().filter(|g| g.country == first.country && g.ip != first.ip).take(7).cloned());
+        self.with(|i| { i.status = Status::Connecting; i.error = None; });
+        self.progress(Some("Cerco un server che risponde…".into()));
+        let mut tries = vpngate::alive(&cands);
+        if tries.is_empty() { tries = cands; }
+        tries.truncate(3);
+        self.progress(None);
         let mut last = String::new();
         for (n, g) in tries.iter().enumerate() {
             if n > 0 { self.progress(Some(format!("Il server non risponde, provo un altro server ({}/{})…", n + 1, tries.len()))); }
@@ -465,7 +476,7 @@ impl Ctrl {
         let v = self.vultr().ok_or("Inserisci prima la chiave API di Vultr")?;
         let r = self.cloud_regions()?.into_iter().find(|r| r.id == region).ok_or("Città non disponibile")?;
         let fail = |c: &Ctrl, msg: String, cid: Option<&str>| -> Result<(), String> {
-            if let Some(id) = cid { let _ = v.delete(id); }
+            if let Some(id) = cid { if v.delete(id).is_ok() { c.with(|i| i.settings.pending_cloud.clear()); c.save(); } }
             c.with(|i| { i.progress = None; i.error = Some(msg.clone()); if i.status == Status::Connecting { i.status = Status::Off; } });
             c.notify();
             Err(msg)
@@ -473,6 +484,8 @@ impl Ctrl {
         self.with(|i| i.error = None);
         self.progress(Some(format!("Creo il tuo server a {}…", r.city)));
         let start = match v.create(&r) { Ok(s) => s, Err(e) => return fail(self, e, None) };
+        self.with(|i| i.settings.pending_cloud = start.id.clone());
+        self.save();
         let mut ip = None;
         for _ in 0..60 {
             std::thread::sleep(Duration::from_secs(4));
@@ -491,7 +504,7 @@ impl Ctrl {
         s.source = "cloud".into();
         s.cloud_id = start.id.clone();
         let id = s.id.clone();
-        self.with(|i| { i.settings.servers.push(s); i.settings.selected = Some(id.clone()); i.progress = None; });
+        self.with(|i| { i.settings.servers.push(s); i.settings.selected = Some(id.clone()); i.settings.pending_cloud.clear(); i.progress = None; });
         self.save();
         self.notify();
         let res = self.connect();
@@ -543,6 +556,14 @@ impl Ctrl {
         if !want || paused {
             let c = self.clone();
             std::thread::spawn(move || c.cleanup_cloud(None));
+        }
+        // server a ore rimasto a metà (Varco chiuso durante la creazione): lo cancello, altrimenti costerebbe
+        let pending = self.with(|i| i.settings.pending_cloud.clone());
+        if !pending.is_empty() {
+            let c = self.clone();
+            std::thread::spawn(move || {
+                if let Some(v) = c.vultr() { if v.delete(&pending).is_ok() { c.with(|i| i.settings.pending_cloud.clear()); c.save(); } }
+            });
         }
     }
 }

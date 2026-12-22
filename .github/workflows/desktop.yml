@@ -166,7 +166,7 @@ jobs:
           sudo "$OV" --config server.conf --daemon --log "$P/srv.log" --writepid "$P/srv.pid"
           sleep 3; sudo grep -q "Initialization Sequence Completed" srv.log || { sudo cat srv.log; exit 1; }
           SVC=$(networksetup -listallnetworkservices | sed -n 2p | sed 's/^\*//'); BEFORE=$(networksetup -getdnsservers "$SVC")
-          client() { printf 'client\nproto udp\nremote 127.0.0.1 1194\nnobind\nremote-cert-tls server\nup "/usr/bin/touch /tmp/hook-ovpn"\n<ca>\n%s\n</ca>\n<auth-user-pass>\nprova\n%s\n</auth-user-pass>\n' "$(cat ca.crt)" "$1"; }
+          client() { printf 'client\nproto udp\nremote 127.0.0.1 1194\nnobind\nremote-cert-tls server\nup "/usr/bin/touch /tmp/hook-ovpn"\n"plugin" /nonexistent.so\n\\ipchange /nonexistent\n<ca>\n%s\n</ca>\n<auth-user-pass>\nprova\n%s\n</auth-user-pass>\n' "$(cat ca.crt)" "$1"; }
           if client sbagliata | sudo "$H" ovpn-up 2>err.txt; then echo "doveva fallire"; exit 1; fi
           cat err.txt
           grep -q AUTH_FAILED err.txt || { echo "FAIL macOS: password sbagliata riconosciuta"; exit 1; }; echo "OK   macOS: password sbagliata riconosciuta"

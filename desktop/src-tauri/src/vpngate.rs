@@ -15,6 +15,9 @@ pub struct Gate {
     pub mbps: f64,
     pub country: String,
     pub sessions: u32,
+    /// il profilo usa TCP (si può provare se risponde prima di collegarsi)
+    pub tcp: bool,
+    pub port: u16,
     #[serde(skip)]
     pub config: String,
 }
@@ -40,20 +43,66 @@ impl Gate {
 const URL: &str = "https://www.vpngate.net/api/iphone/";
 const URL_PLAIN: &str = "http://www.vpngate.net/api/iphone/";
 
-/// Elenco aggiornato (cache di 30 minuti nella cartella dati).
+const POOL_HOURS: u64 = 6;
+
+fn now_s() -> u64 { SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs()) }
+
+/// Elenco aggiornato. Il sito ne dà circa cento alla volta, ogni volta diversi: Varco li accumula
+/// (quelli visti nelle ultime ore restano in elenco), così ci sono più paesi e più server per paese.
 pub fn list(cache_dir: &Path, force: bool) -> Result<Vec<Gate>, String> {
-    let f = cache_dir.join("vpngate.csv");
+    let f = cache_dir.join("vpngate-pool.csv");
     let fresh = std::fs::metadata(&f).and_then(|m| m.modified()).ok()
         .and_then(|t| SystemTime::now().duration_since(t).ok()).map_or(false, |d| d < Duration::from_secs(1800));
-    let text = if fresh && !force {
-        std::fs::read_to_string(&f).map_err(|e| e.to_string())?
-    } else {
-        match download() {
-            Ok(t) => { let _ = std::fs::create_dir_all(cache_dir); let _ = std::fs::write(&f, &t); t }
-            Err(e) => std::fs::read_to_string(&f).map_err(|_| format!("Elenco VPN Gate non raggiungibile: {}", e))?,
+    let old = std::fs::read_to_string(&f).unwrap_or_default();
+    if fresh && !force {
+        let l = parse_pool(&old);
+        if !l.is_empty() { return Ok(l); }
+    }
+    match download() {
+        Ok(t) => {
+            let merged = merge_pool(&old, &t, now_s());
+            let _ = std::fs::create_dir_all(cache_dir);
+            let _ = std::fs::write(&f, &merged);
+            Ok(parse_pool(&merged))
         }
-    };
-    Ok(parse(&text))
+        Err(e) => {
+            let l = parse_pool(&old);
+            if l.is_empty() { Err(format!("Elenco VPN Gate non raggiungibile: {}", e)) } else { Ok(l) }
+        }
+    }
+}
+
+/// Riserva: righe "secondi<TAB>riga del sito", una per indirizzo; le nuove sostituiscono le vecchie.
+pub fn merge_pool(old: &str, fresh_csv: &str, now: u64) -> String {
+    let ip_of = |line: &str| line.split(',').nth(1).map(|s| s.trim().to_string());
+    let mut seen = std::collections::HashSet::new();
+    let mut out = String::new();
+    for l in fresh_csv.lines().filter(|l| !l.is_empty() && !l.starts_with('*') && !l.starts_with('#')) {
+        if let Some(ip) = ip_of(l) { if seen.insert(ip) { out.push_str(&format!("{}\t{}\n", now, l)); } }
+    }
+    for l in old.lines() {
+        let Some((ts, line)) = l.split_once('\t') else { continue };
+        let Ok(ts) = ts.parse::<u64>() else { continue };
+        if now.saturating_sub(ts) > POOL_HOURS * 3600 { continue; }
+        if let Some(ip) = ip_of(line) { if seen.insert(ip) { out.push_str(l); out.push('\n'); } }
+    }
+    out
+}
+
+fn parse_pool(pool: &str) -> Vec<Gate> {
+    let csv: String = pool.lines().filter_map(|l| l.split_once('\t').map(|x| x.1)).collect::<Vec<_>>().join("\n");
+    parse(&csv)
+}
+
+/// Toglie dall'elenco i server che di sicuro non rispondono (prova veloce, in parallelo, solo per i profili TCP;
+/// quelli UDP non si possono provare così e restano). L'ordine resta quello dato.
+pub fn alive(list: &[Gate]) -> Vec<Gate> {
+    let handles: Vec<_> = list.iter().cloned().map(|g| std::thread::spawn(move || {
+        let ok = !g.tcp || format!("{}:{}", g.ip, g.port).parse::<std::net::SocketAddr>().ok()
+            .map_or(true, |a| std::net::TcpStream::connect_timeout(&a, Duration::from_millis(2500)).is_ok());
+        (g, ok)
+    })).collect();
+    handles.into_iter().filter_map(|h| h.join().ok()).filter(|x| x.1).map(|x| x.0).collect()
 }
 
 fn download() -> Result<String, String> {
@@ -66,7 +115,10 @@ fn download() -> Result<String, String> {
     // Il sito di VPN Gate a volte rifiuta la cifratura moderna usata da Varco: in quel caso uso l'indirizzo
     // semplice. I server dell'elenco sono comunque di volontari non verificati, e Varco toglie sempre
     // dai profili ogni comando pericoloso.
-    get(URL).or_else(|e| get(URL_PLAIN).map_err(|_| e))
+    get(URL).or_else(|e| {
+        eprintln!("vpngate: https non riuscito ({}), provo l'indirizzo semplice", e);
+        get(URL_PLAIN).map_err(|_| e)
+    })
 }
 
 pub fn parse(text: &str) -> Vec<Gate> {
@@ -81,7 +133,10 @@ pub fn parse(text: &str) -> Vec<Gate> {
         Some(Gate {
             host: p[0].trim().into(), ip: p[1].trim().into(), score: p[2].trim().parse().unwrap_or(0),
             ping: p[3].trim().parse().unwrap_or(0), mbps: p[4].trim().parse::<f64>().unwrap_or(0.0) / 1e6,
-            country: cc, sessions: p[7].trim().parse().unwrap_or(0), config: cfg,
+            country: cc, sessions: p[7].trim().parse().unwrap_or(0),
+            tcp: crate::ovpn::remote_endpoint(&cfg).map_or(false, |e| e.0),
+            port: crate::ovpn::remote_endpoint(&cfg).map_or(1194, |e| e.1),
+            config: cfg,
         })
     }).collect();
     out.sort_by(|a, b| b.score.cmp(&a.score));
@@ -102,5 +157,18 @@ mod tests {
         let s = l[0].to_server();
         assert!(s.is_ovpn());
         assert_eq!(s.source, "vpngate");
+        assert!(!l[0].tcp && l[0].port == 1194);
+        // riserva: i nuovi sostituiscono i vecchi con lo stesso indirizzo, i vecchi recenti restano, quelli scaduti no
+        let line = csv.lines().nth(2).unwrap();
+        let other = line.replace("1.2.3.4", "4.3.2.1").replace("public-vpn-1", "public-vpn-2");
+        let old = format!("{}\t{}\n{}\t{}\n{}\t{}\n", 20000, line, 20000, other, 10, line.replace("1.2.3.4", "8.8.4.4"));
+        let m = merge_pool(&old, &csv, 30000);
+        let got = parse_pool(&m);
+        assert_eq!(got.len(), 2, "{}", m);
+        assert!(m.starts_with("30000\t"));
+        // prova di vita: una porta TCP chiusa viene scartata, UDP resta
+        let mut dead = got[0].clone(); dead.tcp = true; dead.ip = "127.0.0.1".into(); dead.port = 9;
+        let kept = alive(&[dead, got[1].clone()]);
+        assert_eq!(kept.len(), 1);
     }
 }

@@ -144,5 +144,10 @@ class Store(ctx: Context) {
         get() = p.getString("vultr", null)?.takeIf { it.isNotBlank() }
         set(v) = p.edit().putString("vultr", v).apply()
 
+    /** Server a ore appena chiesto a Vultr e non ancora in elenco: se l'app si chiude a metà, al prossimo avvio lo cancella. */
+    var pendingCloud: String?
+        get() = p.getString("pendingCloud", null)?.takeIf { it.isNotBlank() }
+        set(v) = p.edit().putString("pendingCloud", v).apply()
+
     fun selected(): Server? = servers.let { list -> list.find { it.id == selectedId } ?: list.firstOrNull() }
 }

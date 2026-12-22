@@ -53,11 +53,13 @@ pub struct Settings {
     pub paused_until: u64, // millisecondi epoch, 0 = nessuna pausa
     /// chiave API Vultr per i "server a ore" (facoltativa)
     pub vultr_key: String,
+    /// server a ore appena chiesto a Vultr e non ancora in elenco: se Varco si chiude a metà, al prossimo avvio lo cancella
+    pub pending_cloud: String,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { servers: vec![], selected: None, adblock: true, want_connected: false, paused_until: 0, vultr_key: String::new() }
+        Settings { servers: vec![], selected: None, adblock: true, want_connected: false, paused_until: 0, vultr_key: String::new(), pending_cloud: String::new() }
     }
 }
 
@@ -164,7 +166,12 @@ pub fn build_config(server: &Server, adblock: bool) -> String {
         .find(|l| key_of(l).as_deref() == Some("dns"))
         .and_then(|l| l.split_once('=').map(|(_, v)| v.trim().to_string()))
         .filter(|v| !v.is_empty());
-    let dns = if adblock { ADBLOCK_DNS.to_string() } else { original_dns.unwrap_or_else(|| DEFAULT_DNS.into()) };
+    // Il DNS anti-pubblicità vale quando tutto il traffico passa dalla VPN. Con le VPN "parziali"
+    // (lavoro, università: solo la rete interna) resta il loro DNS, che serve per i nomi interni.
+    let full = is_full_tunnel(&server.config);
+    let dns = if adblock && full { Some(ADBLOCK_DNS.to_string()) }
+        else if full { Some(original_dns.unwrap_or_else(|| DEFAULT_DNS.into())) }
+        else { original_dns };
     let mut out = String::new();
     let mut in_iface = false;
     for raw in server.config.lines() {
@@ -174,7 +181,7 @@ pub fn build_config(server: &Server, adblock: bool) -> String {
             in_iface = l.eq_ignore_ascii_case("[interface]");
             out.push_str(l);
             out.push('\n');
-            if in_iface { out.push_str(&format!("DNS = {}\n", dns)); }
+            if in_iface { if let Some(d) = &dns { out.push_str(&format!("DNS = {}\n", d)); } }
             continue;
         }
         match key_of(l) {
@@ -195,6 +202,13 @@ pub fn endpoint_host(cfg: &str) -> Option<String> {
         let host = v.rsplit_once(':')?.0.trim_matches(|c| c == '[' || c == ']');
         Some(host.to_string())
     })
+}
+
+/// Tutto il traffico passa dal tunnel (AllowedIPs comprende 0.0.0.0/0, ::/0 o le due metà /1).
+pub fn is_full_tunnel(config: &str) -> bool {
+    config.lines().filter(|l| key_of(l).as_deref() == Some("allowedips"))
+        .flat_map(|l| l.split_once('=').map(|x| x.1).unwrap_or("").split(',').map(|v| v.trim().to_string()).collect::<Vec<_>>())
+        .any(|v| v == "0.0.0.0/0" || v == "::/0" || v == "0.0.0.0/1" || v == "128.0.0.0/1")
 }
 
 pub fn data_file(dir: &Path) -> PathBuf { dir.join("varco.json") }
@@ -228,6 +242,12 @@ mod tests {
         assert!(!on.contains('#'));
         let off = build_config(&s, false);
         assert!(off.contains("DNS = 1.1.1.1\n"));
+        // VPN parziale (lavoro/università): resta il suo DNS anche con il blocco pubblicità acceso
+        let mut w = s.clone();
+        w.config = CONF.replace("0.0.0.0/0, ::/0", "10.20.0.0/16").replace("DNS = 1.1.1.1", "DNS = 10.20.0.53");
+        assert!(build_config(&w, true).contains("DNS = 10.20.0.53\n"));
+        w.config = w.config.replace("DNS = 10.20.0.53\n", "");
+        assert!(!build_config(&w, true).contains("DNS ="));
     }
 
     #[test]

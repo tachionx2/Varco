@@ -20,8 +20,41 @@ object OvpnConfig {
         "management", "management-hold", "management-query-passwords", "management-client", "management-signal",
         "management-up-down", "management-forget-disconnect", "user", "group", "chroot", "writepid", "status",
         "dev-node", "script-security", "auth-user-pass", "askpass", "syslog", "cd", "machine-readable-output",
-        "verb", "mute", "service", "tmp-dir", "config", "dev",
+        "verb", "mute", "service", "tmp-dir", "config", "dev", "dev-type", "setenv",
+        "iproute", "pkcs11-providers", "pkcs11-id-management", "providers", "engine", "replay-persist", "dns-updown",
+        "tls-export-cert", "up-restart", "mode", "server", "server-bridge", "tls-server", "client-config-dir",
+        "ifconfig-pool-persist", "tls-crypt-v2-verify", "setcon", "echo", "connect-retry-max",
     )
+
+    // Per i profili di sconosciuti (server gratuiti): passano solo le direttive di questo elenco.
+    private val STRICT_OK = setOf(
+        "client", "tls-client", "pull", "proto", "remote", "resolv-retry", "nobind", "persist-key", "persist-tun",
+        "cipher", "auth", "data-ciphers", "data-ciphers-fallback", "remote-cert-tls", "ns-cert-type", "comp-lzo",
+        "compress", "key-direction", "tls-version-min", "tls-cipher", "float", "redirect-gateway", "remote-random",
+        "explicit-exit-notify", "tun-mtu", "mssfix", "fragment", "sndbuf", "rcvbuf", "keepalive", "ping",
+        "ping-restart", "reneg-sec", "route-delay", "verify-x509-name", "allow-compression",
+    )
+    private val INLINE_OK = setOf(
+        "ca", "cert", "key", "dh", "extra-certs", "pkcs12", "secret", "tls-auth", "tls-crypt", "tls-crypt-v2",
+        "crl-verify", "http-proxy-user-pass", "connection", "peer-fingerprint", "auth-user-pass",
+    )
+    private val KEY = Regex("^[a-z0-9-]+$")
+
+    /** Direttiva accettabile? Il nome deve essere scritto in chiaro (niente virgolette o barre rovesciate). */
+    private fun lineOk(line: String, strict: Boolean): Boolean {
+        if (line.isEmpty() || line.startsWith("#") || line.startsWith(";")) return false
+        val key = line.split(Regex("""\s+"""), limit = 2)[0].lowercase().removePrefix("--")
+        if (!KEY.matches(key) || key.startsWith("management") || key in REMOVED) return false
+        return !strict || key in STRICT_OK
+    }
+
+    /** Protocollo (true = TCP) e porta del primo server del profilo. */
+    fun remoteEndpoint(text: String): Pair<Boolean, Int> {
+        var tcp = Regex("""(?m)^\s*proto\s+(\S+)""").find(text)?.groupValues?.get(1)?.lowercase()?.startsWith("tcp") == true
+        val m = Regex("""(?m)^\s*remote\s+\S+(?:\s+(\d+))?(?:\s+(\S+))?""").find(text)
+        m?.groupValues?.getOrNull(2)?.takeIf { it.isNotEmpty() }?.let { tcp = it.lowercase().startsWith("tcp") }
+        return tcp to (m?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 1194)
+    }
 
     fun isOpenVpn(text: String): Boolean =
         Regex("""(?m)^\s*remote\s+\S+""").containsMatchIn(text) &&
@@ -32,39 +65,45 @@ object OvpnConfig {
     fun remoteHost(text: String): String? =
         Regex("""(?m)^\s*remote\s+(\S+)""").find(text)?.groupValues?.get(1)
 
-    /** Profilo pronto per il processo OpenVPN, con la gestione affidata a Varco. */
-    fun prepare(text: String, managementSocket: String): String {
+    /**
+     * Profilo pronto per il processo OpenVPN, con la gestione affidata a Varco.
+     * [strict]: profilo di sconosciuti (server gratuiti), passano solo le direttive conosciute e innocue.
+     */
+    fun prepare(text: String, managementSocket: String, strict: Boolean = false): String {
         val out = StringBuilder()
         var inline: String? = null
         var cipher: String? = null
         var hasFallback = false
-        for (raw in text.replace("\r\n", "\n").lines()) {
+        for (raw in text.replace("\r\n", "\n").replace("\uFEFF", "").replace("\u0000", "").lines()) {
             val line = raw.trim()
-            if (inline != null) {
-                out.append(raw).append('\n')
-                if (line.equals("</$inline>", true)) inline = null
+            val tag = inline
+            if (tag != null) {
+                // OpenVPN chiude il blocco su qualunque riga che INIZIA con la chiusura: faccio lo stesso,
+                // così nessuna riga può essere "dati" per Varco e "direttiva" per OpenVPN.
+                if (line.lowercase().startsWith("</$tag>")) { out.append("</$tag>\n"); inline = null }
+                else if (tag != "connection" || lineOk(line, strict)) out.append(raw).append('\n')
                 continue
             }
-            Regex("""^<([a-z0-9-]+)>$""", RegexOption.IGNORE_CASE).find(line)?.let {
-                inline = it.groupValues[1].lowercase()
-                out.append(raw).append('\n')
-                return@let
+            if (line.startsWith("<")) {
+                val t = Regex("""^<([a-z0-9-]+)>$""", RegexOption.IGNORE_CASE).find(line)?.groupValues?.get(1)?.lowercase()
+                if (t != null && t in INLINE_OK && !(strict && t == "auth-user-pass")) { inline = t; out.append("<$t>\n") }
+                continue
             }
-            if (inline != null) continue
-            if (line.isEmpty() || line.startsWith("#") || line.startsWith(";")) continue
+            if (!lineOk(line, strict)) continue
             val key = line.split(Regex("""\s+"""), limit = 2)[0].lowercase().removePrefix("--")
-            if (key in REMOVED) continue
             if (key == "cipher") cipher = line.split(Regex("""\s+""")).getOrNull(1)
             if (key == "data-ciphers-fallback") hasFallback = true
             out.append(line).append('\n')
         }
+        inline?.let { out.append("</$it>\n") }
         out.append("dev tun\n")
         if (needsAuth(text)) out.append("auth-user-pass\n")
         // Server più vecchi (es. VPN Gate) usano cifrari CBC senza negoziazione: li accetto come riserva.
         if (cipher != null && !hasFallback) out.append("data-ciphers-fallback ").append(cipher).append('\n')
         out.append("management ").append(managementSocket).append(" unix\n")
         out.append("management-hold\nmanagement-query-passwords\nscript-security 1\nverb 3\n")
-        out.append("connect-retry-max 3\nresolv-retry 20\n")
+        // Un server spento va riconosciuto in fretta (10 s a tentativo, 2 tentativi) per passare al successivo.
+        out.append("server-poll-timeout 10\nconnect-retry 2\nconnect-retry-max 2\nresolv-retry 20\n")
         return out.toString()
     }
 }
@@ -99,7 +138,7 @@ class OpenVpnSession(
         val sock = File(dir, "mgmt")
         sock.delete()
         val cfg = File(dir, "profile.conf")
-        cfg.writeText(OvpnConfig.prepare(server.config, sock.absolutePath))
+        cfg.writeText(OvpnConfig.prepare(server.config, sock.absolutePath, strict = server.source == Vpn.SOURCE_VPNGATE))
         val exe = File(ctx.applicationInfo.nativeLibraryDir, "libovpnexec.so")
         if (!exe.exists()) throw IllegalStateException("Componente OpenVPN mancante per questo processore")
         val p = ProcessBuilder(exe.absolutePath, "--config", cfg.absolutePath)

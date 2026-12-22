@@ -92,6 +92,8 @@ object Vpn {
         GoBackend.setAlwaysOnCallback { scope.launch { connect() } }
         publish()
         if (!store.wantConnected) scope.launch { cleanupCloud() }
+        // server a ore rimasto a metà (app chiusa durante la creazione): lo cancello, altrimenti costerebbe
+        store.pendingCloud?.let { id -> scope.launch { if (runCatching { vultr()?.delete(id) }.isSuccess) store.pendingCloud = null } }
         // Se ero in pausa e l'app è stata chiusa, la pausa riparte (o è già scaduta).
         if (store.wantConnected && store.pausedUntil > System.currentTimeMillis()) {
             _state.update { it.copy(status = Status.PAUSED) }
@@ -120,8 +122,11 @@ object Vpn {
                 inInterface = line.equals("[Interface]", ignoreCase = true)
                 out.append(raw).append('\n')
                 if (inInterface) {
-                    val dns = if (store.adblock) ADBLOCK_DNS else (dnsOf(server.config) ?: DEFAULT_DNS)
-                    out.append("DNS = ").append(dns).append('\n')
+                    // Il DNS anti-pubblicità vale quando tutto il traffico passa dalla VPN. Con le VPN "parziali"
+                    // (lavoro, università: solo la rete interna) resta il loro DNS, che serve per i nomi interni.
+                    val full = isFullTunnel(server.config)
+                    val dns = if (store.adblock && full) ADBLOCK_DNS else dnsOf(server.config) ?: (if (full) DEFAULT_DNS else null)
+                    if (dns != null) out.append("DNS = ").append(dns).append('\n')
                     val ex = store.excludedApps.filter { it.isNotBlank() && it != app.packageName }
                     if (ex.isNotEmpty()) out.append("ExcludedApplications = ").append(ex.joinToString(", ")).append('\n')
                 }
@@ -135,6 +140,10 @@ object Vpn {
         }
         return Config.parse(ByteArrayInputStream(out.toString().toByteArray()))
     }
+
+    private fun isFullTunnel(cfg: String): Boolean =
+        Regex("""(?im)^\s*AllowedIPs\s*=\s*(.+)$""").findAll(cfg).flatMap { it.groupValues[1].split(',') }.map { it.trim() }
+            .any { it == "0.0.0.0/0" || it == "::/0" || it == "0.0.0.0/1" || it == "128.0.0.0/1" }
 
     private fun dnsOf(cfg: String) =
         Regex("""(?im)^\s*DNS\s*=\s*(.+)$""").find(cfg)?.groupValues?.get(1)?.trim()?.takeIf { it.isNotEmpty() }
@@ -395,7 +404,12 @@ object Vpn {
      */
     fun useGate(g: GateServer, alternatives: List<GateServer> = emptyList()) {
         scope.launch {
-            val tries = (listOf(g) + alternatives.filter { it.ip != g.ip }).take(3)
+            // candidati: quello scelto e i migliori dello stesso paese; scarto subito quelli che non rispondono
+            val cands = (listOf(g) + alternatives.filter { it.ip != g.ip }).take(8)
+            _state.update { it.copy(status = Status.CONNECTING, error = null, ip = null) }
+            progress("Cerco un server che risponde…")
+            val tries = runCatching { VpnGate.alive(cands) }.getOrDefault(cands).ifEmpty { cands }.take(3)
+            progress(null)
             for ((i, cand) in tries.withIndex()) {
                 val s = cand.toServer()
                 store.servers = store.servers.filter { it.source != SOURCE_VPNGATE } + s
@@ -501,6 +515,7 @@ object Vpn {
         var start: CloudStart? = null
         try {
             start = api.create(region, if (store.adblock) ADBLOCK_DNS else DEFAULT_DNS)
+            store.pendingCloud = start.id
             var ip: String? = null
             val t0 = System.currentTimeMillis()
             while (System.currentTimeMillis() - t0 < 6 * 60_000) {
@@ -514,6 +529,7 @@ object Vpn {
             val s = Server.parse(start.profile(ip, region), region.city).copy(source = SOURCE_CLOUD, cloudId = start.id)
             store.servers = store.servers + s
             store.selectedId = s.id
+            store.pendingCloud = null
             publish()
             progress("Collegamento…")
             val err = connect()
@@ -521,7 +537,7 @@ object Vpn {
             return err
         } catch (e: Exception) {
             progress(null)
-            start?.let { st -> runCatching { api.delete(st.id) } } // niente server orfani a pagamento
+            start?.let { st -> if (runCatching { api.delete(st.id) }.isSuccess) store.pendingCloud = null } // niente server orfani a pagamento
             val msg = e.message ?: "errore"
             _state.update { it.copy(status = Status.OFF, error = "Server a ore non creato: $msg") }
             return msg
